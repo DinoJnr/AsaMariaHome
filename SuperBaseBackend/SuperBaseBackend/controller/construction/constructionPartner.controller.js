@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { ConstructionPartner } from '../../models/construction/ConstructionPartner.model.js';
 import { PartnerFinanceWallet, FinancePayoutRequest } from '../../models/finance/FinanceLedger.model.js';
+
 /**
  * Register Construction Partnered Firm
  * Endpoint: POST /construction-partner/register
@@ -41,7 +42,12 @@ export const registerConstructionPartner = async (req, res) => {
     });
 
     const token = jwt.sign(
-      { id: newPartner._id, email: newPartner.email, role: 'CONSTRUCTION_PARTNER' },
+      {
+        id: newPartner._id,
+        email: newPartner.email,
+        role: 'CONSTRUCTION_PARTNER',
+        accountType: 'CONSTRUCTION',
+      },
       process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
@@ -62,10 +68,10 @@ export const registerConstructionPartner = async (req, res) => {
       },
     });
   } catch (error) {
-    return res.status(500).json({ 
-      success: false, 
-      message: 'Server error during construction partner registration.', 
-      error: error.message 
+    return res.status(500).json({
+      success: false,
+      message: 'Server error during construction partner registration.',
+      error: error.message,
     });
   }
 };
@@ -98,7 +104,12 @@ export const loginConstructionPartner = async (req, res) => {
     }
 
     const token = jwt.sign(
-      { id: partner._id, email: partner.email, role: 'CONSTRUCTION_PARTNER' },
+      {
+        id: partner._id,
+        email: partner.email,
+        role: 'CONSTRUCTION_PARTNER',
+        accountType: 'CONSTRUCTION',
+      },
       process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
@@ -117,14 +128,13 @@ export const loginConstructionPartner = async (req, res) => {
       },
     });
   } catch (error) {
-    return res.status(500).json({ 
-      success: false, 
-      message: 'Server error during partner authentication.', 
-      error: error.message 
+    return res.status(500).json({
+      success: false,
+      message: 'Server error during partner authentication.',
+      error: error.message,
     });
   }
 };
-
 
 /**
  * Get Corporate Bank Payout Settings

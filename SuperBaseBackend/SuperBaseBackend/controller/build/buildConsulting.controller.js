@@ -136,62 +136,86 @@ export const fundProjectEscrow = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Enter a valid deposit amount' });
     }
 
-    const [user, project] = await Promise.all([
-      User.findById(userId),
-      BuildProject.findOne({ _id: req.params.id, client: userId })
-        .populate('assignedPartner', PARTNER_SELECT)
-        .populate('quotingPartner', PARTNER_SELECT),
-    ]);
+    const project = await BuildProject.findOne({ _id: req.params.id, client: userId })
+      .populate('assignedPartner', PARTNER_SELECT)
+      .populate('quotingPartner', PARTNER_SELECT);
 
-    if (!user) return res.status(404).json({ success: false, message: 'User account not found' });
-    if (!project) return res.status(404).json({ success: false, message: 'Project not found' });
-
-    const currentBalance = Number(user.walletBalance) || 0;
-    if (currentBalance < amount) {
-      return res.status(400).json({
-        success: false,
-        message: `Insufficient wallet balance (₦${currentBalance.toLocaleString()} available). Please top up your AsaMaria wallet first.`,
-      });
+    if (!project) {
+      return res.status(404).json({ success: false, message: 'Project not found' });
     }
 
     const txId = `TX-${Date.now().toString().slice(-6)}`;
-    const receiptRef = `REC-AM-${Math.floor(10000 + Math.random() * 90000)}`;
+    const receiptRef = `REC-AM-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
-    user.walletBalance = currentBalance - amount;
-    user.transactions.unshift({
-      txRef: receiptRef,
-      title: `BuildHome Escrow Deposit (${project.ticketId})`,
-      category: 'Construction Escrow',
-      amount,
-      type: 'debit',
-      status: 'Completed',
-    });
+    // Atomic debit: fails immediately if balance is insufficient or spent concurrently
+    const updatedUser = await User.findOneAndUpdate(
+      { _id: userId, walletBalance: { $gte: amount } },
+      {
+        $inc: { walletBalance: -amount },
+        $push: {
+          transactions: {
+            $each: [
+              {
+                txRef: receiptRef,
+                title: `BuildHome Escrow Deposit (${project.ticketId})`,
+                category: 'Construction Escrow',
+                amount,
+                type: 'debit',
+                status: 'Completed',
+              },
+            ],
+            $position: 0,
+          },
+        },
+      },
+      { new: true }
+    );
 
-    project.transactions.unshift({
-      txId,
-      receiptRef,
-      amount,
-      status: 'Verified Wallet Escrow',
-      paidAt: new Date(),
-    });
-    project.fundedAmount = (Number(project.fundedAmount) || 0) + amount;
-    if (project.status === 'Accepted') {
-      project.status = 'Under Construction';
-      project.currentPhase = 'Phase 1: Foundation & Substructure';
+    if (!updatedUser) {
+      return res.status(400).json({
+        success: false,
+        message: 'Insufficient wallet balance. Please top up your AsaMaria wallet first.',
+      });
     }
 
-    await Promise.all([user.save(), project.save()]);
+    const updateOps = {
+      $inc: { fundedAmount: amount },
+      $push: {
+        transactions: {
+          $each: [
+            {
+              txId,
+              receiptRef,
+              amount,
+              status: 'Verified Wallet Escrow',
+              paidAt: new Date(),
+            },
+          ],
+          $position: 0,
+        },
+      },
+    };
+
+    if (project.status === 'Accepted') {
+      updateOps.$set = {
+        status: 'Under Construction',
+        currentPhase: 'Phase 1: Foundation & Substructure',
+      };
+    }
+
+    const updatedProject = await BuildProject.findByIdAndUpdate(project._id, updateOps, { new: true })
+      .populate('assignedPartner', PARTNER_SELECT)
+      .populate('quotingPartner', PARTNER_SELECT);
 
     return res.status(200).json({
       success: true,
-      data: project,
-      walletBalance: user.walletBalance,
+      data: updatedProject,
+      walletBalance: updatedUser.walletBalance,
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
 };
-
 /* -------------------------------------------------------------------------- */
 /*  ADMIN ENDPOINTS                                                           */
 /* -------------------------------------------------------------------------- */

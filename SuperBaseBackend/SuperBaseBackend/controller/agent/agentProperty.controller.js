@@ -149,21 +149,53 @@ export const getAgentPropertyById = async (req, res) => {
  */
 export const updateProperty = async (req, res) => {
   try {
-    const updatePayload = { ...req.body };
+    const ALLOWED_FIELDS = [
+      'title',
+      'category',
+      'listingType',
+      'location',
+      'state',
+      'city',
+      'price',
+      'agencyFeePercentage',
+      'commissionRate',
+      'description',
+      'bedrooms',
+      'bathrooms',
+      'furnishing',
+      'spaceSqFt',
+      'floors',
+      'parkingSpaces',
+      'plotSize',
+      'titleDocument',
+      'features',
+      'images',
+      'isAvailable',
+    ];
 
-    // Intercept commissionRate or agencyFeePercentage and format for MongoDB
+    const updatePayload = {};
+    for (const key of ALLOWED_FIELDS) {
+      if (req.body[key] !== undefined) {
+        updatePayload[key] = req.body[key];
+      }
+    }
+
     if (updatePayload.agencyFeePercentage !== undefined || updatePayload.commissionRate !== undefined) {
       const incomingRate = updatePayload.agencyFeePercentage ?? updatePayload.commissionRate;
       updatePayload.agencyFeePercentage = Math.min(Math.max(Number(incomingRate), 0), 9);
-      delete updatePayload.commissionRate; // Clean up non-schema key
+      delete updatePayload.commissionRate;
     }
 
-    if (updatePayload.bedrooms) updatePayload.bedrooms = Number(updatePayload.bedrooms);
-    if (updatePayload.bathrooms) updatePayload.bathrooms = Number(updatePayload.bathrooms);
+    if (updatePayload.price !== undefined) updatePayload.price = Number(updatePayload.price);
+    if (updatePayload.bedrooms !== undefined) updatePayload.bedrooms = Number(updatePayload.bedrooms);
+    if (updatePayload.bathrooms !== undefined) updatePayload.bathrooms = Number(updatePayload.bathrooms);
+    if (updatePayload.spaceSqFt !== undefined) updatePayload.spaceSqFt = Number(updatePayload.spaceSqFt);
+    if (updatePayload.floors !== undefined) updatePayload.floors = Number(updatePayload.floors);
+    if (updatePayload.parkingSpaces !== undefined) updatePayload.parkingSpaces = Number(updatePayload.parkingSpaces);
 
     const property = await Property.findOneAndUpdate(
       { _id: req.params.id, agent: req.user._id },
-      updatePayload,
+      { $set: updatePayload },
       { new: true, runValidators: true }
     );
 
@@ -180,7 +212,6 @@ export const updateProperty = async (req, res) => {
     return res.status(500).json({ success: false, message: error.message });
   }
 };
-
 /**
  * @desc    Delete a property
  * @route   DELETE /agent/properties/:id

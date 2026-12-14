@@ -1,7 +1,9 @@
-import { Property } from '../../models/agent/Property.model.js'; // ✅ Fixed to named import
+import { Property } from '../../models/agent/Property.model.js';
 
 // Public-safe agent fields only. Never add email, phone, or password here.
 const AGENT_PUBLIC_FIELDS = 'name avatar agencyName rating reviewCount';
+
+const escapeRegex = (str = '') => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * @desc    Get all public marketplace properties (filtered & sorted)
@@ -10,34 +12,36 @@ const AGENT_PUBLIC_FIELDS = 'name avatar agencyName rating reviewCount';
  */
 export const getPublicProperties = async (req, res) => {
   try {
-    const { category, q, state, city, price, sortBy } = req.query;
+    const { category, q, state, city, sortBy } = req.query;
 
-    // Build dynamic query filter
-    // Check for properties where isListed is true OR isListed field isn't set yet
     const filter = { isListed: { $ne: false } };
 
     // Filter by Category
     if (category && category !== 'all') {
-      filter.category = category;
+      filter.category = String(category);
     }
 
-    // Filter by Location parameters (matches against location string)
-    if (state || city) {
-      const locationRegex = new RegExp(`${city || ''}|${state || ''}`, 'i');
-      filter.location = locationRegex;
+    // Filter by Location parameters (escaped regex)
+    const locationParts = [city, state]
+      .filter((val) => typeof val === 'string' && val.trim().length > 0)
+      .map((val) => escapeRegex(val.trim()));
+
+    if (locationParts.length > 0) {
+      filter.location = new RegExp(locationParts.join('|'), 'i');
     }
 
-    // Search by Title, Description, or Location
-    if (q) {
+    // Search by Title, Description, or Location (escaped regex)
+    if (typeof q === 'string' && q.trim().length > 0) {
+      const safeQ = escapeRegex(q.trim());
       filter.$or = [
-        { title: { $regex: q,$options: 'i' } },
-        { description: { $regex: q,$options: 'i' } },
-        { location: { $regex: q,$options: 'i' } },
+        { title: { $regex: safeQ, $options: 'i' } },
+        { description: { $regex: safeQ, $options: 'i' } },
+        { location: { $regex: safeQ, $options: 'i' } },
       ];
     }
 
     // Determine Sort Order
-    let sortOptions = { createdAt: -1 }; // Default: newest first
+    let sortOptions = { createdAt: -1 };
     if (sortBy === 'price-low') {
       sortOptions = { price: 1 };
     } else if (sortBy === 'price-high') {
@@ -60,7 +64,6 @@ export const getPublicProperties = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while fetching marketplace properties',
-      error: error.message,
     });
   }
 };
@@ -91,11 +94,9 @@ export const getPublicPropertyById = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Server error while fetching property details',
-      error: error.message,
     });
   }
 };
-
 
 export const getPopularLocations = async (req, res) => {
   try {
@@ -103,22 +104,22 @@ export const getPopularLocations = async (req, res) => {
       { $match: { isListed: { $ne: false } } },
       {
         $group: {
-          _id: "$location",
+          _id: '$location',
           count: { $sum: 1 },
-          sampleDoc: { $first: "$$ROOT" }
-        }
+          sampleDoc: { $first: '$$ROOT' },
+        },
       },
       { $sort: { count: -1 } },
-      { $limit: 6 }
+      { $limit: 6 },
     ]);
 
     return res.status(200).json({ success: true, data: locations });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error fetching popular locations' });
   }
 };
 
-// 3. Get Popular/Featured Properties
+// Get Popular/Featured Properties
 export const getPopularProperties = async (req, res) => {
   try {
     const properties = await Property.find({ isListed: { $ne: false } })
@@ -128,6 +129,6 @@ export const getPopularProperties = async (req, res) => {
 
     return res.status(200).json({ success: true, data: properties });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error fetching featured properties' });
   }
 };
