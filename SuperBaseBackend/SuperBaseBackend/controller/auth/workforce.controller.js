@@ -56,7 +56,7 @@ export const registerWorkforce = async (req, res) => {
 
     const token = jwt.sign(
       { id: newWorker._id, role: 'SERVICE' },
-      process.env.JWT_SECRET || 'fallback_secret',
+      process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
 
@@ -107,7 +107,7 @@ export const loginWorkforce = async (req, res) => {
 
     const token = jwt.sign(
       { id: worker._id, role: 'SERVICE' },
-      process.env.JWT_SECRET || 'fallback_secret',
+      process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
 

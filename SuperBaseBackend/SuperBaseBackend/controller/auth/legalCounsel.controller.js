@@ -45,7 +45,7 @@ export const registerLegal = async (req, res) => {
     // Generate JWT token
     const token = jwt.sign(
       { id: newLegal._id, role: 'LEGAL' },
-      process.env.JWT_SECRET || 'fallback_secret',
+      process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
 
@@ -87,7 +87,7 @@ export const loginLegal = async (req, res) => {
 
     const token = jwt.sign(
       { id: legal._id, role: 'LEGAL' },
-      process.env.JWT_SECRET || 'fallback_secret',
+      process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
 

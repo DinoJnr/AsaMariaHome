@@ -1,5 +1,5 @@
 import express from 'express';
-import { protect } from '../../middlewares/auth.middleware.js';
+import { protect, authorize } from '../../middlewares/auth.middleware.js';
 import {
   getAllPartners,
   togglePartnerVerification,
@@ -16,7 +16,8 @@ import {
 
 const router = express.Router();
 
-router.use(protect);
+// Restrict all Superbase endpoints to Superbase administrative roles only
+router.use(protect, authorize('SUPER_ADMIN', 'SUB_ADMIN', 'STAFF'));
 
 // Partner Management Routes (/superbase/partners)
 router.get('/partners', getAllPartners);

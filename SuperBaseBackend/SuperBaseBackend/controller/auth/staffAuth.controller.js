@@ -69,7 +69,7 @@ export const loginStaffWorker = async (req, res) => {
         allowedPortals: worker.allowedPortals,
         hasAllAccess: worker.hasAllAccess 
       },
-      process.env.JWT_SECRET || 'fallback_secret',
+      process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
 

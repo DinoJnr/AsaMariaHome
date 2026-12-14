@@ -42,7 +42,7 @@ export const registerConstructionPartner = async (req, res) => {
 
     const token = jwt.sign(
       { id: newPartner._id, email: newPartner.email, role: 'CONSTRUCTION_PARTNER' },
-      process.env.JWT_SECRET || 'fallback_secret',
+      process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
 
@@ -99,7 +99,7 @@ export const loginConstructionPartner = async (req, res) => {
 
     const token = jwt.sign(
       { id: partner._id, email: partner.email, role: 'CONSTRUCTION_PARTNER' },
-      process.env.JWT_SECRET || 'fallback_secret',
+      process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
 

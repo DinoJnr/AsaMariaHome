@@ -38,7 +38,7 @@ export const registerAgent = async (req, res) => {
     // Generate JWT token
     const token = jwt.sign(
       { id: newAgent._id, role: 'AGENT' },
-      process.env.JWT_SECRET || 'fallback_secret',
+      process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
 
@@ -79,7 +79,7 @@ export const loginAgent = async (req, res) => {
 
     const token = jwt.sign(
       { id: agent._id, role: 'AGENT' },
-      process.env.JWT_SECRET || 'fallback_secret',
+      process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
 

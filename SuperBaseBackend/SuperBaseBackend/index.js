@@ -35,7 +35,12 @@ import { protect } from './middlewares/auth.middleware.js';
 import { errorHandler } from './utils/error.js';
 
 dotenv.config();
+dotenv.config();
 
+if (!process.env.JWT_SECRET || !process.env.MASTER_PASSCODE) {
+  console.error("FATAL: JWT_SECRET or MASTER_PASSCODE environment variable is missing.");
+  process.exit(1);
+}
 if (!process.env.JWT_SECRET) {
   console.error("FATAL: JWT_SECRET environment variable is missing.");
   process.exit(1);
