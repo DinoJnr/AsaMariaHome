@@ -5,7 +5,13 @@ import Agent from '../../models/auth/Agent.model.js';
 import BuildProject from '../../models/build/BuildProject.model.js';
 import { Property } from '../../models/agent/Property.model.js';
 import MaintenanceTicket from '../../models/maintenance/MaintenanceTicket.model.js';
+import Activity from '../../models/user/Activity.model.js';
 import { wrap } from '../../utils/error.js';
+// Add these 2 imports at the top of controller/superbaseadmin/superBasePartner.controller.js
+import {
+  OutwardTransaction,
+  FinancePayoutRequest,
+} from '../../models/finance/FinanceLedger.model.js';
 
 // GET /superbase/partners
 export const getAllPartners = wrap(async (req, res) => {
@@ -364,5 +370,187 @@ export const getSuperbaseEcosystem = wrap(async (req, res) => {
     success: true,
     properties,
     agents: enrichedAgents,
+  });
+});
+// GET /superbase/transactions (Unified Live Transactions & Payouts across Finance, Construction & Agents)
+// GET /superbase/transactions (Accurate Financial Accounting + Live Stream)
+export const getSuperbaseLiveTransactions = wrap(async (req, res) => {
+  const [outwardTxns, payoutRequests, buildProjects, agents, activities] = await Promise.all([
+    OutwardTransaction.find({}).sort({ createdAt: -1 }).limit(200).lean(),
+    FinancePayoutRequest.find({}).sort({ createdAt: -1 }).limit(200).lean(),
+    BuildProject.find({})
+      .select('ticketId title clientName clientEmail fundedAmount settledPartnerAmount serviceChargePercent transactions createdAt')
+      .lean(),
+    Agent.find({ 'transactions.0': { $exists: true } })
+      .select('name agencyName email totalRevenue availableBalance pendingBalance transactions')
+      .lean(),
+    Activity.find({})
+      .populate('user', 'name email')
+      .sort({ createdAt: -1 })
+      .limit(200)
+      .lean(),
+  ]);
+
+  const transactions = [];
+
+  // 1. CLIENT MONEY IN: Construction Deposits
+  let constructionDepositsIn = 0;
+  let constructionPlatformProfit = 0;
+  let constructionSitePaidOut = 0;
+
+  buildProjects.forEach((bp) => {
+    const funded = Number(bp.fundedAmount) || 0;
+    const settled = Number(bp.settledPartnerAmount) || 0;
+    const totalChargePct = Number(bp.serviceChargePercent) || 12.5;
+    // Out of 12.5% service charge on top of base cost: 10% goes to construction firm, 2.5% is AsaMaria profit
+    const baseCost = funded / (1 + totalChargePct / 100);
+    const platformCut = Math.max(0, funded - baseCost * 1.1);
+
+    constructionDepositsIn += funded;
+    constructionPlatformProfit += platformCut;
+    constructionSitePaidOut += settled;
+
+    (bp.transactions || []).forEach((tx) => {
+      const amt = Number(tx.amount) || 0;
+      const txBase = amt / (1 + totalChargePct / 100);
+      const txProfit = Math.max(0, amt - txBase * 1.1);
+
+      transactions.push({
+        id: tx.txId || tx.receiptRef || tx._id,
+        txRef: tx.receiptRef || tx.txId,
+        payerName: bp.clientName || 'Construction Client',
+        name: bp.clientName || 'Construction Client',
+        title: bp.title,
+        description: `${tx.status || 'Client Construction Deposit'} — ${bp.ticketId}`,
+        category: 'Construction Deposit',
+        flowDirection: 'INFLOW',
+        amount: amt,
+        platformFee: Math.round(txProfit * 100) / 100,
+        type: 'credit',
+        status: 'Completed',
+        createdAt: tx.paidAt || bp.createdAt,
+      });
+    });
+  });
+
+  // 2. CLIENT MONEY IN: Property Sales, Land, Rentals & Short-Lets (Activity)
+  let propertySalesIn = 0;
+  let propertyPlatformProfit = 0;
+
+  activities.forEach((act) => {
+    if (['Cancelled', 'Failed'].includes(act.status)) return;
+
+    const totalPaid = Number(act.totalAmount || act.price || act.amount || 0);
+    const agentCut = Number(act.agencyFee || act.agentCommission || 0);
+    const legalCut = Number(act.legalFee || 0);
+    const cautionHold = Number(act.cautionFee || 0);
+    // Explicit platform fee if stored, or remainder after agent/legal/caution deductions on service fees
+    const explicitPlatformCut = Number(
+      act.platformFee || act.serviceCharge || act.adminFee || act.commission || 0
+    );
+
+    if (totalPaid > 0) {
+      propertySalesIn += totalPaid;
+      propertyPlatformProfit += explicitPlatformCut;
+
+      transactions.push({
+        id: act.activityId || act._id,
+        txRef: act.activityId || String(act._id).slice(-8).toUpperCase(),
+        payerName: act.user?.name || 'Client',
+        name: act.user?.name || 'Client',
+        title: act.title || act.kind || 'Property Payment',
+        description: `${act.kind || 'Property'} — ${act.title || 'Settlement'}`,
+        category: act.kind || 'Property Transaction',
+        flowDirection: 'INFLOW',
+        amount: totalPaid,
+        platformFee: explicitPlatformCut,
+        type: 'credit',
+        status: act.status || 'Completed',
+        createdAt: act.createdAt,
+      });
+    }
+  });
+
+  // 3. OUTWARD DISBURSEMENTS & CAUTION DEDUCTIONS (Money Paid Out + Caution Fee Cuts)
+  let outwardPaidTotal = 0;
+  let cautionPlatformProfit = 0;
+
+  outwardTxns.forEach((t) => {
+    const netPaid = Number(t.providerNetPaid || t.grossInvoice || 0);
+    const feeEarned = Number(t.platformFeeEarned || 0);
+    outwardPaidTotal += netPaid;
+    cautionPlatformProfit += feeEarned;
+
+    transactions.push({
+      id: t.txnId || t._id,
+      txRef: t.txnId,
+      payerName: t.providerName,
+      name: t.providerName,
+      title: t.propertyName,
+      description: `${t.description} (${t.propertyName})`,
+      category: t.deductionType || 'Disbursement',
+      flowDirection: 'OUTFLOW',
+      amount: netPaid,
+      platformFee: feeEarned,
+      type: 'debit',
+      status: t.status || 'COMPLETED',
+      createdAt: t.createdAt,
+    });
+  });
+
+  // 4. ACTIVE PAYOUT REQUESTS (Pending / In-Progress)
+  payoutRequests
+    .filter((p) => p.stage !== 'PAID')
+    .forEach((p) => {
+      transactions.push({
+        id: p.requestId || p._id,
+        txRef: p.requestId,
+        payerName: p.beneficiaryName,
+        name: p.beneficiaryName,
+        title: p.streamTitle,
+        description: `${p.streamTitle}: ${p.feeType} (${p.propertyRef || 'Escrow'})`,
+        category: p.streamTitle,
+        flowDirection: 'PENDING_OUTFLOW',
+        amount: Number(p.payableAmount || p.requestedAmount || 0),
+        platformFee: 0,
+        type: 'debit',
+        status: p.stage === 'REJECTED' ? 'Rejected' : p.stage === 'IN_PROGRESS' ? 'In Progress' : 'Initiated',
+        createdAt: p.createdAt,
+      });
+    });
+
+  // Sort all feed items newest-first
+  transactions.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+  const payouts = payoutRequests
+    .filter((p) => ['INITIATED', 'IN_PROGRESS'].includes(p.stage))
+    .map((p) => ({
+      id: p.requestId,
+      who: p.beneficiaryName,
+      cat: p.streamTitle,
+      amt: Number(p.payableAmount || p.requestedAmount || 0),
+      amount: Number(p.payableAmount || p.requestedAmount || 0),
+      status: p.stage === 'IN_PROGRESS' ? 'In Progress (Finance)' : 'Initiated',
+      date: p.createdAt ? new Date(p.createdAt).toISOString().slice(0, 10) : '—',
+    }));
+
+  res.json({
+    success: true,
+    financialSummary: {
+      totalClientDepositedIn: Math.round(constructionDepositsIn + propertySalesIn),
+      netPlatformProfit: Math.round(
+        constructionPlatformProfit + propertyPlatformProfit + cautionPlatformProfit
+      ),
+      totalPaidOut: Math.round(outwardPaidTotal + constructionSitePaidOut),
+      breakdown: {
+        constructionDepositsIn: Math.round(constructionDepositsIn),
+        constructionPlatformProfit: Math.round(constructionPlatformProfit),
+        propertySalesIn: Math.round(propertySalesIn),
+        propertyPlatformProfit: Math.round(propertyPlatformProfit),
+        cautionPlatformProfit: Math.round(cautionPlatformProfit),
+      },
+    },
+    transactions,
+    payouts,
   });
 });

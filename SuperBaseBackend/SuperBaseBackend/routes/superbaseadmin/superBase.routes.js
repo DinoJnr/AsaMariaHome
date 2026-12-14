@@ -7,6 +7,7 @@ import {
   updatePartnerProfile,
   getSuperbaseBuildProjects,
   getSuperbaseEcosystem,
+  getSuperbaseLiveTransactions,
 } from '../../controller/superbaseadmin/superBasePartner.controller.js';
 import {
   getAllUsers,
@@ -25,9 +26,10 @@ router.patch('/partners/:category/:id/verify', togglePartnerVerification);
 router.patch('/partners/:category/:id/status', togglePartnerStatus);
 router.patch('/partners/:category/:id/profile', updatePartnerProfile);
 
-// Read-Only Build Projects & Ecosystem Directory (/superbase/build-projects & /superbase/ecosystem)
+// Read-Only Build Projects, Ecosystem & Live Financial Transactions
 router.get('/build-projects', getSuperbaseBuildProjects);
 router.get('/ecosystem', getSuperbaseEcosystem);
+router.get('/transactions', getSuperbaseLiveTransactions);
 
 // Registered End-Users Management Routes (/superbase/users)
 router.get('/users', getAllUsers);

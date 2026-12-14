@@ -513,26 +513,38 @@ export const getConstructionFeeLedger = async (req, res, next) => {
 // ============================================================================
 // 6. ACTIVE SITE CONSTRUCTION PAYOUTS (87.5% SITE / 12.5% FEE SPLIT)
 // ============================================================================
+// ============================================================================
+// 6. ACTIVE SITE CONSTRUCTION PAYOUTS (10% CONTRACTOR / 2.5% PLATFORM = 12.5% SPLIT)
+// ============================================================================
 export const getActiveConstructionProjects = async (req, res, next) => {
   try {
     const projects = await BuildProject.find({
       status: { $in: ['Accepted', 'Under Construction', 'Completed', 'Quotation Ready'] },
     })
-      .populate('assignedPartner', 'companyName contactPerson phone email regNumber')
-      .populate('quotingPartner', 'companyName contactPerson phone email regNumber')
+      .populate('assignedPartner', 'companyName contactPerson phone email regNumber bankName accountNumber accountName')
+      .populate('quotingPartner', 'companyName contactPerson phone email regNumber bankName accountNumber accountName')
       .sort({ updatedAt: -1 });
 
     const formatted = projects.map((p) => {
       const partner = p.assignedPartner || p.quotingPartner;
       const tierObj = p.tiers?.[p.selectedTier || 'medium'];
       const baseCost = tierObj?.directCost || p.evaluatedBudget || p.userBudget || 0;
-      const feePct = p.serviceChargePercent || 12.5;
+      const feePct = Number(p.serviceChargePercent) || 12.5;
       const grandTotalWithFee = Math.round(baseCost * (1 + feePct / 100));
+
+      const totalDeposited = Number(p.fundedAmount) || 0;
+      const totalServiceCharge = Math.round(totalDeposited * (feePct / 100));
+      const contractorFeeShare = Math.round(totalDeposited * 0.10);
+      const asamariaFeeShare = Math.round(totalDeposited * 0.025);
+      const netSitePool = Math.max(0, totalDeposited - totalServiceCharge);
+      const paidOut = Number(p.settledPartnerAmount) || 0;
+      const remainingUnpaidPool = Math.max(0, netSitePool - paidOut);
 
       return {
         _id: p._id,
         id: p.ticketId,
         projectName: p.title,
+        serviceChargePercent: feePct,
         client: {
           name: p.clientName,
           email: p.clientEmail,
@@ -543,14 +555,19 @@ export const getActiveConstructionProjects = async (req, res, next) => {
           name: partner?.companyName || 'Assigned Construction Partner',
           contactPerson: partner?.contactPerson || 'Lead Engineer',
           phone: partner?.phone || 'N/A',
-          bankName: 'Partner Escrow Account',
-          accountNumber: partner?.regNumber || 'Verified On File',
-          accountName: partner?.companyName || 'Construction Partner',
+          bankName: partner?.bankName || 'Partner Escrow Account',
+          accountNumber: partner?.accountNumber || partner?.regNumber || 'Verified On File',
+          accountName: partner?.accountName || partner?.companyName || 'Construction Partner',
         },
         baseProjectCost: baseCost,
         grandTotalWithFee,
-        totalClientDeposited: p.fundedAmount || 0,
-        constructionPaidOutToSite: p.settledPartnerAmount || 0,
+        totalClientDeposited: totalDeposited,
+        totalServiceCharge,
+        contractorFeeShare,
+        asamariaFeeShare,
+        netSitePool,
+        constructionPaidOutToSite: paidOut,
+        remainingUnpaidPool,
       };
     });
 
@@ -567,16 +584,11 @@ export const recordConstructionClientDeposit = async (req, res, next) => {
   try {
     const { projectId } = req.params;
     const amount = Number(req.body.amount);
-    const receiptRef = (req.body.receiptRef || req.body.paymentReference || '').trim();
+    const receiptRef =
+      (req.body.receiptRef || req.body.paymentReference || '').trim() || `DEP-${shortRef()}`;
 
     if (!amount || amount <= 0) {
       return res.status(400).json({ success: false, message: 'Valid deposit amount is required.' });
-    }
-    if (!receiptRef) {
-      return res.status(400).json({
-        success: false,
-        message: 'Bank transfer receipt/reference number is required to record a deposit.',
-      });
     }
 
     const filter = {
@@ -625,33 +637,47 @@ export const executeConstructionSiteWire = async (req, res, next) => {
     }
 
     const filter = {
-      $or: [{ ticketId: projectId }, ...(projectId.match(/^[0-9a-fA-F]{24}$/) ? [{ _id: projectId }] : [])],
+      $or: [
+        { ticketId: projectId },
+        ...(projectId.match(/^[0-9a-fA-F]{24}$/) ? [{ _id: projectId }] : []),
+      ],
     };
 
-    // Atomic guard ensuring (fundedAmount * 0.875 - settledPartnerAmount) >= amount
+    const existingProject = await BuildProject.findOne(filter);
+    if (!existingProject) {
+      return res.status(404).json({ success: false, message: 'Build project not found.' });
+    }
+
+    const funded = Number(existingProject.fundedAmount) || 0;
+    const alreadySettled = Number(existingProject.settledPartnerAmount) || 0;
+    const feePct = Number(existingProject.serviceChargePercent) || 12.5;
+    const maxPayableSiteTotal = Math.round(funded * (1 - feePct / 100) * 100) / 100;
+    const netAvailable = Math.max(0, Math.round((maxPayableSiteTotal - alreadySettled) * 100) / 100);
+
+    if (amount > netAvailable + 1) {
+      return res.status(400).json({
+        success: false,
+        message: `Wire amount (₦${amount.toLocaleString()}) exceeds available net construction funds (₦${netAvailable.toLocaleString()}).`,
+      });
+    }
+
+    // Atomic conditional update: only succeeds if settledPartnerAmount hasn't changed concurrently
     const project = await BuildProject.findOneAndUpdate(
       {
-        ...filter,
-        $expr: {
-          $gte: [
-            {
-              $subtract: [
-                { $multiply: [{ $ifNull: ['$fundedAmount', 0] }, 0.875] },
-                { $ifNull: ['$settledPartnerAmount', 0] },
-              ],
-            },
-            amount - 1,
-          ],
-        },
+        _id: existingProject._id,
+        $or: [
+          { settledPartnerAmount: alreadySettled },
+          ...(alreadySettled === 0 ? [{ settledPartnerAmount: { $exists: false } }] : []),
+        ],
       },
       { $inc: { settledPartnerAmount: amount } },
-      { new: true }
+      { returnDocument: 'after' }
     ).populate('assignedPartner');
 
     if (!project) {
-      return res.status(400).json({
+      return res.status(409).json({
         success: false,
-        message: 'Project not found or wire amount exceeds available net construction funds (87.5% of deposited escrow).',
+        message: 'Another wire disbursement was just processed for this project. Please refresh and try again.',
       });
     }
 
@@ -679,7 +705,6 @@ export const executeConstructionSiteWire = async (req, res, next) => {
     next(error);
   }
 };
-
 // ============================================================================
 // 7. CAUTION FEE REFUNDS & VIRTUAL ACCOUNT ESCROW LEDGER
 // ============================================================================
