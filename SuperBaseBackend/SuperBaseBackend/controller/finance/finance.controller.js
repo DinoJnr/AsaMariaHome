@@ -1,0 +1,1295 @@
+import User from '../../models/auth/User.model.js';
+import Agent from '../../models/auth/Agent.model.js';
+import { LegalCounsel } from '../../models/auth/LegalCounsel.model.js';
+import { Workforce } from '../../models/auth/Workforce.model.js';
+import { ConstructionPartner } from '../../models/construction/ConstructionPartner.model.js';
+import { LegalWithdrawal } from '../../models/legalmodel/LegalWithdrawal.model.js';
+import { Directive } from '../../models/legalmodel/Directive.model.js';
+import Property from '../../models/agent/Property.model.js';
+import Activity from '../../models/user/Activity.model.js';
+import BuildProject from '../../models/build/BuildProject.model.js';
+import {
+  FinancePayoutRequest,
+  PartnerFinanceWallet,
+  OutwardTransaction,
+} from '../../models/finance/FinanceLedger.model.js';
+
+const STREAM_METADATA = {
+  'agent-fee': { title: 'Agent Fee', path: '/financials/agent-fee', model: 'Agent' },
+  'legal-fee': { title: 'Legal Fee', path: '/financials/legal-fee', model: 'LegalCounsel' },
+  'fieldwork-force': { title: 'Fieldwork Force Fee', path: '/financials/fieldwork-force', model: 'Workforce' },
+  'construction-fee': { title: 'Construction Fee', path: '/financials/construction-fee', model: 'ConstructionPartner' },
+  'caution-refund': { title: 'Caution Refund Fee', path: '/financials/caution-refund', model: 'User' },
+};
+
+// Helper: Sync any pending Agent withdrawal transactions into FinancePayoutRequest
+async function syncPendingAgentWithdrawals() {
+  const agentsWithPending = await Agent.find({
+    'transactions.category': 'Bank Withdrawal',
+    'transactions.status': 'Pending',
+  });
+
+  for (const agent of agentsWithPending) {
+    const pendingTxns = (agent.transactions || []).filter(
+      (t) => t.category === 'Bank Withdrawal' && t.status === 'Pending'
+    );
+
+    const primaryBank =
+      agent.bankAccounts?.find((b) => b.isPrimary) || agent.bankAccounts?.[0] || null;
+
+    for (const txn of pendingTxns) {
+      const exists = await FinancePayoutRequest.findOne({ requestId: txn.txRef });
+      if (!exists) {
+        await FinancePayoutRequest.create({
+          requestId: txn.txRef,
+          streamId: 'agent-fee',
+          streamTitle: 'Agent Fee',
+          beneficiaryModel: 'Agent',
+          beneficiaryId: agent._id,
+          beneficiaryName: agent.name,
+          beneficiaryEmail: agent.email,
+          beneficiaryPhone: agent.phone,
+          specialtyOrAgency: agent.agencyName || 'Independent Agent',
+          bankName: primaryBank?.bankName || 'Account Not Linked',
+          accountNumber: primaryBank?.accountNumber || 'Pending Finance Setup',
+          accountDetails: primaryBank
+            ? `${primaryBank.bankName} ••• ${primaryBank.accountNumber.slice(-4)}`
+            : 'No bank linked yet — Finance confirmation required',
+          feeType: 'Agent Wallet Withdrawal',
+          propertyRef: agent.agencyName || 'Agent Commission Balance',
+          requestedAmount: txn.amount,
+          payableAmount: txn.amount,
+          stage: 'INITIATED',
+          notes: txn.remarks || txn.title || 'Agent withdrawal permission request',
+        });
+      }
+    }
+  }
+}
+
+// Helper: Sync any pending LegalWithdrawal records into FinancePayoutRequest
+async function syncPendingLegalWithdrawals() {
+  const pendingLegal = await LegalWithdrawal.find({
+    status: 'AWAITING_ADMIN_APPROVAL',
+  }).populate('counsel');
+
+  for (const lw of pendingLegal) {
+    if (!lw.counsel) continue;
+    const exists = await FinancePayoutRequest.findOne({ requestId: lw.requestId });
+    if (!exists) {
+      await FinancePayoutRequest.create({
+        requestId: lw.requestId,
+        streamId: 'legal-fee',
+        streamTitle: 'Legal Fee',
+        beneficiaryModel: 'LegalCounsel',
+        beneficiaryId: lw.counsel._id,
+        beneficiaryName: lw.counsel.firmName || `${lw.counsel.name} Chambers`,
+        beneficiaryEmail: lw.counsel.email,
+        beneficiaryPhone: lw.counsel.phone,
+        beneficiaryCode: lw.counsel.legalRollNumber || '',
+        bankName: lw.bankDetails?.bankName || 'Not Provided',
+        accountNumber: lw.bankDetails?.accountNumber || 'N/A',
+        accountDetails: `${lw.bankDetails?.bankName || ''} ••• ${(lw.bankDetails?.accountNumber || '').slice(-4)} (${lw.bankDetails?.accountName || ''})`,
+        feeType: 'Solicitor Retainer & Legal Fee Payout',
+        propertyRef: 'Legal Escrow Retainer',
+        requestedAmount: lw.amount,
+        payableAmount: lw.amount,
+        stage: 'INITIATED',
+        notes: lw.note || 'Routed to Finance Portal for payment authorization',
+      });
+    }
+  }
+}
+
+// Helper: Ensure a PartnerFinanceWallet exists for LegalCounsel, Workforce, or ConstructionPartner
+async function getOrCreatePartnerWallet(partnerModel, partnerDoc) {
+  let wallet = await PartnerFinanceWallet.findOne({ partnerId: partnerDoc._id });
+  if (!wallet) {
+    // Seed initial earned balance from completed activities/projects if any exist
+    let seededAvailable = 0;
+    if (partnerModel === 'LegalCounsel') {
+      const paidLegalActs = await Activity.find({
+        'lawyer.counsel': partnerDoc._id,
+        legalFeeStatus: 'Paid',
+      });
+      seededAvailable = paidLegalActs.reduce((sum, a) => sum + (a.legalFee || 0), 0);
+    } else if (partnerModel === 'ConstructionPartner') {
+      const activeProjects = await BuildProject.find({
+        $or: [{ assignedPartner: partnerDoc._id }, { quotingPartner: partnerDoc._id }],
+      });
+      seededAvailable = activeProjects.reduce(
+        (sum, p) => sum + Math.max(0, (p.fundedAmount || 0) * 0.1 - (p.settledPartnerAmount || 0)),
+        0
+      );
+    }
+
+    wallet = await PartnerFinanceWallet.create({
+      partnerModel,
+      partnerId: partnerDoc._id,
+      availableBalance: seededAvailable,
+      totalPaidOut: 0,
+      bankName: partnerDoc.bankName || 'Partner Settlement Bank',
+      accountNumber: partnerDoc.accountNumber || 'On File',
+      accountName: partnerDoc.companyName || partnerDoc.firmName || partnerDoc.name,
+    });
+  }
+  return wallet;
+}
+
+// ============================================================================
+// 1. MASTER FINANCIAL DASHBOARD OVERVIEW
+// ============================================================================
+export const getFinancialDashboardOverview = async (req, res, next) => {
+  try {
+    await Promise.all([
+      syncPendingAgentWithdrawals(),
+      syncPendingLegalWithdrawals(),
+    ]);
+
+    const [
+      agents,
+      legalWallets,
+      workforceWallets,
+      constructionWallets,
+      cautionActivities,
+      withdrawals,
+    ] = await Promise.all([
+      Agent.find({}).select('availableBalance totalRevenue'),
+      PartnerFinanceWallet.find({ partnerModel: 'LegalCounsel' }),
+      PartnerFinanceWallet.find({ partnerModel: 'Workforce' }),
+      PartnerFinanceWallet.find({ partnerModel: 'ConstructionPartner' }),
+      Activity.find({ status: { $in: ['In Escrow', 'Active'] } }).select('cautionFee'),
+      FinancePayoutRequest.find({}).sort({ createdAt: -1 }).limit(100),
+    ]);
+
+    const agentReserve = agents.reduce((s, a) => s + (a.availableBalance || 0), 0);
+    const legalReserve = legalWallets.reduce((s, w) => s + (w.availableBalance || 0), 0);
+    const workforceReserve = workforceWallets.reduce((s, w) => s + (w.availableBalance || 0), 0);
+    const constructionReserve = constructionWallets.reduce((s, w) => s + (w.availableBalance || 0), 0);
+    const cautionReserve = cautionActivities.reduce((s, a) => s + (a.cautionFee || 0), 0);
+
+    const totalPendingEscrow =
+      agentReserve + legalReserve + workforceReserve + constructionReserve + cautionReserve;
+
+    const totalInitiatedAmount = withdrawals
+      .filter((w) => w.stage === 'INITIATED')
+      .reduce((s, w) => s + w.payableAmount, 0);
+
+    const totalInProgressAmount = withdrawals
+      .filter((w) => w.stage === 'IN_PROGRESS')
+      .reduce((s, w) => s + w.payableAmount, 0);
+
+    const totalClearedAmount = withdrawals
+      .filter((w) => w.stage === 'PAID')
+      .reduce((s, w) => s + w.payableAmount, 0);
+
+    const streams = [
+      {
+        id: 'agent-fee',
+        path: '/financials/agent-fee',
+        title: 'Agent Fee',
+        totalReserve: agentReserve,
+        pendingCount: withdrawals.filter((w) => w.streamId === 'agent-fee' && w.stage !== 'PAID' && w.stage !== 'REJECTED').length,
+      },
+      {
+        id: 'legal-fee',
+        path: '/financials/legal-fee',
+        title: 'Legal Fee',
+        totalReserve: legalReserve,
+        pendingCount: withdrawals.filter((w) => w.streamId === 'legal-fee' && w.stage !== 'PAID' && w.stage !== 'REJECTED').length,
+      },
+      {
+        id: 'fieldwork-force',
+        path: '/financials/fieldwork-force',
+        title: 'Fieldwork Force Fee',
+        totalReserve: workforceReserve,
+        pendingCount: withdrawals.filter((w) => w.streamId === 'fieldwork-force' && w.stage !== 'PAID' && w.stage !== 'REJECTED').length,
+      },
+      {
+        id: 'construction-fee',
+        path: '/financials/construction-fee',
+        title: 'Construction Fee',
+        totalReserve: constructionReserve,
+        pendingCount: withdrawals.filter((w) => w.streamId === 'construction-fee' && w.stage !== 'PAID' && w.stage !== 'REJECTED').length,
+      },
+      {
+        id: 'caution-refund',
+        path: '/financials/caution-refund',
+        title: 'Caution Refund Fee',
+        totalReserve: cautionReserve,
+        pendingCount: withdrawals.filter((w) => w.streamId === 'caution-refund' && w.stage !== 'PAID' && w.stage !== 'REJECTED').length,
+      },
+    ];
+
+    const formattedWithdrawals = withdrawals.map((w) => ({
+      id: w.requestId,
+      _id: w._id,
+      streamId: w.streamId,
+      path: STREAM_METADATA[w.streamId]?.path || '/finance/dashboard',
+      streamTitle: w.streamTitle,
+      beneficiary: w.beneficiaryName,
+      accountDetails:
+        w.accountDetails ||
+        (w.bankName && w.accountNumber ? `${w.bankName} ••• ${w.accountNumber.slice(-4)}` : 'Bank On File'),
+      amount: w.payableAmount,
+      date: w.createdAt.toISOString().split('T')[0],
+      stage: w.stage,
+      notes: w.notes,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      summary: {
+        totalPendingEscrow,
+        totalInitiatedAmount,
+        totalInProgressAmount,
+        totalClearedAmount,
+      },
+      streams,
+      withdrawals: formattedWithdrawals,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ============================================================================
+// 2. AGENT FEE STREAM LEDGER
+// ============================================================================
+export const getAgentFeeLedger = async (req, res, next) => {
+  try {
+    await syncPendingAgentWithdrawals();
+
+    const [agents, requests] = await Promise.all([
+      Agent.find({}).select('-password -transactionPin').sort({ createdAt: -1 }),
+      FinancePayoutRequest.find({ streamId: 'agent-fee' }).sort({ createdAt: -1 }),
+    ]);
+
+    const agentAccounts = {};
+    agents.forEach((a) => {
+      const primaryBank = a.bankAccounts?.find((b) => b.isPrimary) || a.bankAccounts?.[0];
+      agentAccounts[a._id.toString()] = {
+        id: a._id.toString(),
+        name: a.name,
+        email: a.email,
+        phone: a.phone,
+        agencyName: a.agencyName || 'Independent Agent',
+        bankName: primaryBank?.bankName || 'Not Linked',
+        accountNumber: primaryBank?.accountNumber || 'N/A',
+        totalPaidToAgent: a.totalRevenue || 0,
+        totalAvailableBalance: a.availableBalance || 0,
+        totalPendingBalance: a.pendingBalance || 0,
+      };
+    });
+
+    const formattedRequests = requests.map((r) => ({
+      id: r.requestId,
+      _id: r._id,
+      agentAccountId: r.beneficiaryId.toString(),
+      type: r.feeType,
+      property: r.propertyRef,
+      requestedAmount: r.requestedAmount,
+      date: r.createdAt.toISOString().split('T')[0],
+      stage: r.stage,
+      notes: r.notes,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      agentAccounts,
+      requests: formattedRequests,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ============================================================================
+// 3. LEGAL FEE STREAM LEDGER
+// ============================================================================
+export const getLegalFeeLedger = async (req, res, next) => {
+  try {
+    await syncPendingLegalWithdrawals();
+
+    const [counsels, requests, allDirectives, allLegalWithdrawals] = await Promise.all([
+      LegalCounsel.find({}).select('-password').sort({ createdAt: -1 }),
+      FinancePayoutRequest.find({ streamId: 'legal-fee' }).sort({ createdAt: -1 }),
+      Directive.find({ status: 'COMPLETED' }).lean(),
+      LegalWithdrawal.find({}).lean(),
+    ]);
+
+    const legalSimProfiles = {};
+    for (const c of counsels) {
+      const wallet = await getOrCreatePartnerWallet('LegalCounsel', c);
+      const idStr = c._id.toString();
+
+      // Calculate live directive earnings & withdrawals
+      const counselDirectives = allDirectives.filter((d) => d.counsel?.toString() === idStr);
+      const totalEarned = counselDirectives.reduce((sum, d) => {
+        const amt = d.feeOffer?.type === 'FLAT' ? d.feeOffer.flatAmount : d.feeOffer?.firmAmount;
+        return sum + Number(amt || 0);
+      }, 0);
+
+      const counselWithdrawals = allLegalWithdrawals.filter((w) => w.counsel?.toString() === idStr);
+      const totalPaid = counselWithdrawals
+        .filter((w) => w.status === 'APPROVED_PAID')
+        .reduce((sum, w) => sum + Number(w.amount || 0), 0);
+      const pendingHold = counselWithdrawals
+        .filter((w) => w.status === 'AWAITING_ADMIN_APPROVAL')
+        .reduce((sum, w) => sum + Number(w.amount || 0), 0);
+
+      const liveAvailable =
+        totalEarned > 0
+          ? Math.max(0, totalEarned - totalPaid - pendingHold)
+          : wallet.availableBalance;
+      const livePaid = totalPaid > 0 ? totalPaid : wallet.totalPaidOut;
+
+      legalSimProfiles[idStr] = {
+        id: idStr,
+        iccid: `89234${idStr.slice(-12).toUpperCase()}`,
+        msisdn: c.phone,
+        lawFirmName: c.firmName || `${c.name} Chambers`,
+        principalSolicitor: c.name,
+        barCallNumber: c.legalRollNumber,
+        firmCacReg: c.legalRollNumber,
+        email: c.email,
+        bankName: wallet.bankName,
+        accountNumber: wallet.accountNumber,
+        totalPaidToFirm: livePaid,
+        totalAvailableBalance: liveAvailable,
+      };
+    }
+
+    const formattedRequests = requests.map((r) => ({
+      id: r.requestId,
+      _id: r._id,
+      legalSimId: r.beneficiaryId.toString(),
+      feeType: r.feeType,
+      propertyRef: r.propertyRef,
+      requestedAmount: r.requestedAmount,
+      date: r.createdAt.toISOString().split('T')[0],
+      stage: r.stage,
+      notes: r.notes,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      legalSimProfiles,
+      requests: formattedRequests,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ============================================================================
+// 4. FIELDWORK FORCE (ARTISAN / MAINTENANCE) LEDGER
+// ============================================================================
+export const getFieldWorkforceLedger = async (req, res, next) => {
+  try {
+    const [workers, requests] = await Promise.all([
+      Workforce.find({}).select('-password').sort({ createdAt: -1 }),
+      FinancePayoutRequest.find({ streamId: 'fieldwork-force' }).sort({ createdAt: -1 }),
+    ]);
+
+    const workforceProfiles = {};
+    for (const w of workers) {
+      const wallet = await getOrCreatePartnerWallet('Workforce', w);
+      const idStr = w._id.toString();
+      workforceProfiles[idStr] = {
+        id: idStr,
+        iccid: `89234${idStr.slice(-12).toUpperCase()}`,
+        msisdn: w.phone,
+        contractorName: w.name,
+        tradeSpecialty: w.serviceCategory,
+        contractorCode: `FWF-${idStr.slice(-5).toUpperCase()}`,
+        email: w.email,
+        bankName: wallet.bankName,
+        accountNumber: wallet.accountNumber,
+        totalPaidToContractor: wallet.totalPaidOut,
+        totalAvailableBalance: wallet.availableBalance,
+      };
+    }
+
+    const formattedRequests = requests.map((r) => ({
+      id: r.requestId,
+      _id: r._id,
+      workforceSimId: r.beneficiaryId.toString(),
+      feeType: r.feeType,
+      propertyRef: r.propertyRef,
+      requestedAmount: r.requestedAmount,
+      date: r.createdAt.toISOString().split('T')[0],
+      stage: r.stage,
+      notes: r.notes,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      workforceProfiles,
+      requests: formattedRequests,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ============================================================================
+// 5. ASAMANKESE CONSTRUCTION FEE LEDGER (CONTRACTOR WALLETS)
+// ============================================================================
+export const getConstructionFeeLedger = async (req, res, next) => {
+  try {
+    const [partners, requests, allProjects] = await Promise.all([
+      ConstructionPartner.find({}).select('-password').sort({ createdAt: -1 }),
+      FinancePayoutRequest.find({ streamId: 'construction-fee' }).sort({ createdAt: -1 }),
+      BuildProject.find({
+        $or: [{ assignedPartner: { $ne: null } }, { quotingPartner: { $ne: null } }],
+      }).lean(),
+    ]);
+
+    const constructionProfiles = {};
+    for (const p of partners) {
+      const wallet = await getOrCreatePartnerWallet('ConstructionPartner', p);
+      const idStr = p._id.toString();
+
+      // Compute live 10% fee balances from BuildProject escrow deposits
+      const partnerProjects = allProjects.filter(
+        (proj) => proj.assignedPartner?.toString() === idStr
+      );
+      const totalEarned = partnerProjects.reduce(
+        (sum, proj) => sum + (Number(proj.fundedAmount) || 0) * 0.1,
+        0
+      );
+      const totalSettled = partnerProjects.reduce(
+        (sum, proj) => sum + (Number(proj.settledPartnerAmount) || 0),
+        0
+      );
+      const liveAvailable =
+        partnerProjects.length > 0
+          ? Math.max(0, totalEarned - totalSettled)
+          : wallet.availableBalance;
+      const livePaid = partnerProjects.length > 0 ? totalSettled : wallet.totalPaidOut;
+
+      constructionProfiles[idStr] = {
+        id: idStr,
+        iccid: `89234${idStr.slice(-12).toUpperCase()}`,
+        msisdn: p.phone,
+        firmName: p.companyName,
+        tradeSpecialty: p.contactPerson,
+        contractorCode: p.regNumber,
+        email: p.email,
+        bankName: p.bankName || wallet.bankName || 'Not Configured',
+        accountNumber: p.accountNumber || wallet.accountNumber || 'N/A',
+        accountName: p.accountName || wallet.accountName || p.companyName,
+        totalPaidToContractor: livePaid,
+        totalAvailableBalance: liveAvailable,
+      };
+    }
+
+    const formattedRequests = requests.map((r) => ({
+      id: r.requestId,
+      _id: r._id,
+      constructionSimId: r.beneficiaryId.toString(),
+      feeType: r.feeType,
+      propertyRef: r.propertyRef,
+      requestedAmount: r.requestedAmount,
+      payableAmount: r.payableAmount,
+      date: r.createdAt.toISOString().split('T')[0],
+      stage: r.stage,
+      notes: r.notes,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      constructionProfiles,
+      requests: formattedRequests,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+// ============================================================================
+// 6. ACTIVE SITE CONSTRUCTION PAYOUTS (87.5% SITE / 12.5% FEE SPLIT)
+// ============================================================================
+export const getActiveConstructionProjects = async (req, res, next) => {
+  try {
+    const projects = await BuildProject.find({
+      status: { $in: ['Accepted', 'Under Construction', 'Completed', 'Quotation Ready'] },
+    })
+      .populate('assignedPartner', 'companyName contactPerson phone email regNumber')
+      .populate('quotingPartner', 'companyName contactPerson phone email regNumber')
+      .sort({ updatedAt: -1 });
+
+    const formatted = projects.map((p) => {
+      const partner = p.assignedPartner || p.quotingPartner;
+      const tierObj = p.tiers?.[p.selectedTier || 'medium'];
+      const baseCost = tierObj?.directCost || p.evaluatedBudget || p.userBudget || 0;
+      const feePct = p.serviceChargePercent || 12.5;
+      const grandTotalWithFee = Math.round(baseCost * (1 + feePct / 100));
+
+      return {
+        _id: p._id,
+        id: p.ticketId,
+        projectName: p.title,
+        client: {
+          name: p.clientName,
+          email: p.clientEmail,
+          phone: p.clientPhone || 'N/A',
+          clientId: p.client?.toString().slice(-6).toUpperCase() || 'CLT',
+        },
+        firm: {
+          name: partner?.companyName || 'Assigned Construction Partner',
+          contactPerson: partner?.contactPerson || 'Lead Engineer',
+          phone: partner?.phone || 'N/A',
+          bankName: 'Partner Escrow Account',
+          accountNumber: partner?.regNumber || 'Verified On File',
+          accountName: partner?.companyName || 'Construction Partner',
+        },
+        baseProjectCost: baseCost,
+        grandTotalWithFee,
+        totalClientDeposited: p.fundedAmount || 0,
+        constructionPaidOutToSite: p.settledPartnerAmount || 0,
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      projects: formatted,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const recordConstructionClientDeposit = async (req, res, next) => {
+  try {
+    const { projectId } = req.params;
+    const amount = Number(req.body.amount);
+    if (!amount || amount <= 0) {
+      return res.status(400).json({ success: false, message: 'Valid deposit amount is required.' });
+    }
+
+    const project = await BuildProject.findOne({
+      $or: [{ ticketId: projectId }, ...(projectId.match(/^[0-9a-fA-F]{24}$/) ? [{ _id: projectId }] : [])],
+    });
+    if (!project) {
+      return res.status(404).json({ success: false, message: 'Build project not found.' });
+    }
+
+    project.fundedAmount = (project.fundedAmount || 0) + amount;
+    project.transactions.push({
+      txId: `DEP-${Date.now()}`,
+      receiptRef: `FIN-DEP-${Math.floor(1000 + Math.random() * 9000)}`,
+      amount,
+      status: 'Verified Finance Desk Deposit',
+    });
+
+    if (project.status === 'Accepted' || project.status === 'Quotation Ready') {
+      project.status = 'Under Construction';
+    }
+
+    await project.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Client deposit recorded.',
+      fundedAmount: project.fundedAmount,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const executeConstructionSiteWire = async (req, res, next) => {
+  try {
+    const { projectId } = req.params;
+    const amount = Number(req.body.amount);
+    if (!amount || amount <= 0) {
+      return res.status(400).json({ success: false, message: 'Valid wire amount is required.' });
+    }
+
+    const project = await BuildProject.findOne({
+      $or: [{ ticketId: projectId }, ...(projectId.match(/^[0-9a-fA-F]{24}$/) ? [{ _id: projectId }] : [])],
+    }).populate('assignedPartner');
+
+    if (!project) {
+      return res.status(404).json({ success: false, message: 'Build project not found.' });
+    }
+
+    const netAvailable = (project.fundedAmount || 0) * 0.875 - (project.settledPartnerAmount || 0);
+    if (amount > netAvailable + 1) {
+      return res.status(400).json({
+        success: false,
+        message: 'Wire amount exceeds available net construction funds (87.5% of deposited escrow).',
+      });
+    }
+
+    project.settledPartnerAmount = (project.settledPartnerAmount || 0) + amount;
+    await project.save();
+
+    // Also log in OutwardTransaction audit history
+    await OutwardTransaction.create({
+      txnId: `TXN-${Math.floor(10000 + Math.random() * 90000)}`,
+      propertyId: project.ticketId,
+      propertyName: project.title,
+      description: `Site Construction Disbursement Tranche (${project.ticketId})`,
+      deductionType: 'DIRECT_DISBURSEMENT',
+      providerName: project.assignedPartner?.companyName || 'Construction Contractor',
+      providerGmail: project.assignedPartner?.email || 'contractor@asamaria.com',
+      grossInvoice: amount,
+      tenantDebitedTotal: amount,
+      providerNetPaid: amount,
+      platformFeeEarned: 0,
+      status: 'COMPLETED',
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Construction site wire executed and recorded.',
+      settledPartnerAmount: project.settledPartnerAmount,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ============================================================================
+// 7. CAUTION FEE REFUNDS & VIRTUAL ACCOUNT ESCROW LEDGER
+// ============================================================================
+export const getCautionRefundLedger = async (req, res, next) => {
+  try {
+    const [activities, requests] = await Promise.all([
+      Activity.find({ kind: { $in: ['Rental', 'Short-Let'] }, cautionFee: { $gt: 0 } })
+        .populate('user', 'name email phone bankAccounts cautionEscrows')
+        .sort({ createdAt: -1 }),
+      FinancePayoutRequest.find({ streamId: 'caution-refund' }).sort({ createdAt: -1 }),
+    ]);
+
+    const clientProfiles = {};
+    activities.forEach((act) => {
+      if (!act.user) return;
+      const u = act.user;
+      const primaryBank = u.bankAccounts?.find((b) => b.isPrimary) || u.bankAccounts?.[0];
+      const escrowSub = u.cautionEscrows?.find((e) => e.bookingId === act.activityId);
+
+      const isExpired =
+        act.status === 'Completed' ||
+        escrowSub?.status === 'Checked Out' ||
+        escrowSub?.status === 'Refunded';
+
+      const alreadyWithdrawn = requests
+        .filter((r) => r.beneficiaryId.toString() === u._id.toString() && r.stage === 'PAID')
+        .reduce((s, r) => s + r.payableAmount, 0);
+
+      clientProfiles[act.activityId] = {
+        activityObjectId: act._id.toString(),
+        clientId: u._id.toString(),
+        clientName: u.name,
+        email: u.email,
+        phone: u.phone,
+        propertyRented: act.title,
+        virtualBankName: 'AsaMaria Escrow Vault',
+        virtualAccountNumber: act.activityId,
+        payoutBankName: primaryBank?.bankName || 'Tenant Bank On File',
+        payoutAccountNumber: primaryBank?.accountNumber || 'Verified On File',
+        rentExpiryDate: escrowSub?.checkOutDate
+          ? new Date(escrowSub.checkOutDate).toISOString().split('T')[0]
+          : act.updatedAt.toISOString().split('T')[0],
+        isRentExpired: isExpired,
+        totalCautionFeeDeposited: act.cautionFee,
+        damagesDeducted: 0,
+        availableCautionBalance: act.cautionFee,
+        totalWithdrawnToBank: alreadyWithdrawn,
+      };
+    });
+
+    const formattedRequests = requests.map((r) => ({
+      id: r.requestId,
+      _id: r._id,
+      clientVaId: r.beneficiaryCode || r.beneficiaryId.toString(),
+      rentalType: r.feeType,
+      propertyRef: r.propertyRef,
+      checkOutDate: r.createdAt.toISOString().split('T')[0],
+      requestedAmount: r.requestedAmount,
+      payableAmount: r.payableAmount,
+      date: r.createdAt.toISOString().split('T')[0],
+      stage: r.stage,
+      notes: r.notes,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      clientProfiles,
+      requests: formattedRequests,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ============================================================================
+// 8. UNIFIED PAYOUT CREATION & 3-STAGE WORKFLOW EXECUTION
+// ============================================================================
+export const createPayoutRequest = async (req, res, next) => {
+  try {
+    const {
+      streamId,
+      beneficiaryId,
+      beneficiaryCode,
+      beneficiaryName,
+      accountDetails,
+      feeType,
+      propertyRef,
+      requestedAmount,
+      notes,
+    } = req.body;
+
+    const amount = Number(requestedAmount);
+    if (!streamId || !STREAM_METADATA[streamId] || !amount || amount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid streamId and positive requestedAmount are required.',
+      });
+    }
+
+    const meta = STREAM_METADATA[streamId];
+    let targetId = beneficiaryId;
+    let resolvedName = beneficiaryName || 'Verified Beneficiary';
+    let resolvedEmail = '';
+    let resolvedPhone = '';
+    let resolvedCode = beneficiaryCode || '';
+    let bankName = '';
+    let accountNumber = '';
+
+    // Lookup beneficiary in corresponding collection if ID provided
+    if (streamId === 'agent-fee' && beneficiaryId) {
+      const agent = await Agent.findById(beneficiaryId);
+      if (!agent) return res.status(404).json({ success: false, message: 'Agent not found.' });
+      if (amount > agent.availableBalance) {
+        return res.status(400).json({ success: false, message: 'Requested amount exceeds agent available balance.' });
+      }
+      const bank = agent.bankAccounts?.find((b) => b.isPrimary) || agent.bankAccounts?.[0];
+      resolvedName = agent.name;
+      resolvedEmail = agent.email;
+      resolvedPhone = agent.phone;
+      bankName = bank?.bankName || '';
+      accountNumber = bank?.accountNumber || '';
+    } else if (streamId === 'legal-fee' && beneficiaryId) {
+      const counsel = await LegalCounsel.findById(beneficiaryId);
+      if (!counsel) return res.status(404).json({ success: false, message: 'Law firm not found.' });
+      const wallet = await getOrCreatePartnerWallet('LegalCounsel', counsel);
+      if (amount > wallet.availableBalance) {
+        return res.status(400).json({ success: false, message: 'Requested amount exceeds law firm balance.' });
+      }
+      resolvedName = counsel.firmName || counsel.name;
+      resolvedEmail = counsel.email;
+      resolvedPhone = counsel.phone;
+      bankName = wallet.bankName;
+      accountNumber = wallet.accountNumber;
+    } else if (streamId === 'fieldwork-force' && beneficiaryId) {
+      const worker = await Workforce.findById(beneficiaryId);
+      if (!worker) return res.status(404).json({ success: false, message: 'Workforce contractor not found.' });
+      const wallet = await getOrCreatePartnerWallet('Workforce', worker);
+      if (amount > wallet.availableBalance) {
+        return res.status(400).json({ success: false, message: 'Requested amount exceeds contractor balance.' });
+      }
+      resolvedName = worker.name;
+      resolvedEmail = worker.email;
+      resolvedPhone = worker.phone;
+      bankName = wallet.bankName;
+      accountNumber = wallet.accountNumber;
+    } else if (streamId === 'construction-fee' && beneficiaryId) {
+      const partner = await ConstructionPartner.findById(beneficiaryId);
+      if (!partner) return res.status(404).json({ success: false, message: 'Construction partner not found.' });
+      const wallet = await getOrCreatePartnerWallet('ConstructionPartner', partner);
+      if (amount > wallet.availableBalance) {
+        return res.status(400).json({ success: false, message: 'Requested amount exceeds contractor wallet balance.' });
+      }
+      resolvedName = partner.companyName;
+      resolvedEmail = partner.email;
+      resolvedPhone = partner.phone;
+      bankName = wallet.bankName;
+      accountNumber = wallet.accountNumber;
+    } else if (streamId === 'caution-refund' && beneficiaryCode) {
+      const activity = await Activity.findOne({ activityId: beneficiaryCode }).populate('user');
+      if (!activity || !activity.user) {
+        return res.status(404).json({ success: false, message: 'Caution escrow activity not found.' });
+      }
+      if (amount > activity.cautionFee) {
+        return res.status(400).json({ success: false, message: 'Requested withdrawal exceeds available caution balance.' });
+      }
+      const bank = activity.user.bankAccounts?.find((b) => b.isPrimary) || activity.user.bankAccounts?.[0];
+      targetId = activity.user._id;
+      resolvedName = activity.user.name;
+      resolvedEmail = activity.user.email;
+      resolvedPhone = activity.user.phone;
+      resolvedCode = activity.activityId;
+      bankName = bank?.bankName || '';
+      accountNumber = bank?.accountNumber || '';
+    }
+
+    const prefixMap = {
+      'agent-fee': 'AGT-WD',
+      'legal-fee': 'LGL-WD',
+      'fieldwork-force': 'FWF-WD',
+      'construction-fee': 'CNST-WD',
+      'caution-refund': 'CFT-WD',
+    };
+
+    const newPayout = await FinancePayoutRequest.create({
+      requestId: `${prefixMap[streamId]}-${Math.floor(1000 + Math.random() * 9000)}`,
+      streamId,
+      streamTitle: meta.title,
+      beneficiaryModel: meta.model,
+      beneficiaryId: targetId || req.user._id,
+      beneficiaryName: resolvedName,
+      beneficiaryEmail: resolvedEmail,
+      beneficiaryPhone: resolvedPhone,
+      beneficiaryCode: resolvedCode,
+      bankName,
+      accountNumber,
+      accountDetails: accountDetails || (bankName ? `${bankName} ••• ${accountNumber.slice(-4)}` : ''),
+      feeType: feeType || meta.title,
+      propertyRef: propertyRef || 'General Escrow Settlement',
+      requestedAmount: amount,
+      payableAmount: amount,
+      stage: 'INITIATED',
+      notes: notes || `${meta.title} withdrawal request`,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'Payout request created successfully.',
+      request: newPayout,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updatePayoutRequestStage = async (req, res, next) => {
+  try {
+    const { requestId } = req.params;
+    const { stage } = req.body;
+
+    if (!['INITIATED', 'IN_PROGRESS', 'PAID', 'REJECTED'].includes(stage)) {
+      return res.status(400).json({ success: false, message: 'Invalid payout stage.' });
+    }
+
+    const payout = await FinancePayoutRequest.findOne({
+      $or: [{ requestId }, ...(requestId.match(/^[0-9a-fA-F]{24}$/) ? [{ _id: requestId }] : [])],
+    });
+
+    if (!payout) {
+      return res.status(404).json({ success: false, message: 'Payout request not found.' });
+    }
+
+    if (payout.stage === 'PAID' || payout.stage === 'REJECTED') {
+      return res.status(400).json({
+        success: false,
+        message: `This payout request has already been marked ${payout.stage}.`,
+      });
+    }
+
+    // Handle REJECTED: release pending hold without deducting availableBalance
+    if (stage === 'REJECTED') {
+      if (payout.streamId === 'agent-fee') {
+        const agent = await Agent.findById(payout.beneficiaryId);
+        if (agent) {
+          const existingTxn = agent.transactions.find((t) => t.txRef === payout.requestId);
+          if (existingTxn && existingTxn.status === 'Pending') {
+            agent.pendingBalance = Math.max(0, (agent.pendingBalance || 0) - payout.payableAmount);
+            existingTxn.status = 'Failed';
+            existingTxn.remarks = 'Declined by Finance Department';
+            await agent.save();
+          }
+        }
+      } else if (payout.streamId === 'legal-fee') {
+        await LegalWithdrawal.findOneAndUpdate(
+          { requestId: payout.requestId },
+          {
+            $set: {
+              status: 'REJECTED',
+              note: 'Declined by Finance Department',
+            },
+          }
+        );
+      }
+
+      payout.stage = 'REJECTED';
+      payout.processedBy = req.user?.email || req.user?.fullName || 'Finance Admin';
+      await payout.save();
+
+      return res.status(200).json({
+        success: true,
+        message: `Payout ${payout.requestId} rejected and pending hold released.`,
+        request: payout,
+      });
+    }
+
+    // When marking PAID, settle balances in the real database
+    if (stage === 'PAID') {
+      if (payout.streamId === 'agent-fee') {
+        const agent = await Agent.findById(payout.beneficiaryId);
+        if (agent) {
+          agent.availableBalance = Math.max(0, (agent.availableBalance || 0) - payout.payableAmount);
+          agent.totalRevenue = (agent.totalRevenue || 0) + payout.payableAmount;
+
+          // Match existing pending transaction created by agent withdrawal request
+          const existingTxn = agent.transactions.find((t) => t.txRef === payout.requestId);
+          if (existingTxn) {
+            agent.pendingBalance = Math.max(0, (agent.pendingBalance || 0) - payout.payableAmount);
+            existingTxn.status = 'Completed';
+            existingTxn.remarks = `Confirmed & paid by Finance (${req.user?.email || 'Treasury'})`;
+          } else {
+            // Finance-initiated direct payout
+            agent.transactions.unshift({
+              txRef: payout.requestId,
+              title: `${payout.feeType} Settlement`,
+              category: 'Bank Withdrawal',
+              amount: payout.payableAmount,
+              type: 'debit',
+              status: 'Completed',
+              location: payout.propertyRef,
+              remarks: payout.notes,
+            });
+          }
+          await agent.save();
+        }
+      } else if (['legal-fee', 'fieldwork-force', 'construction-fee'].includes(payout.streamId)) {
+        const wallet = await PartnerFinanceWallet.findOne({ partnerId: payout.beneficiaryId });
+        if (wallet) {
+          wallet.availableBalance = Math.max(0, (wallet.availableBalance || 0) - payout.payableAmount);
+          wallet.totalPaidOut = (wallet.totalPaidOut || 0) + payout.payableAmount;
+          await wallet.save();
+        }
+
+        if (payout.streamId === 'legal-fee') {
+          await LegalWithdrawal.findOneAndUpdate(
+            { requestId: payout.requestId },
+            {
+              $set: {
+                status: 'APPROVED_PAID',
+                note: `Authorized & paid by Finance (${req.user?.email || 'Treasury'})`,
+              },
+            }
+          );
+        }
+      } else if (payout.streamId === 'caution-refund' && payout.beneficiaryCode) {
+        const activity = await Activity.findOne({ activityId: payout.beneficiaryCode });
+        if (activity) {
+          activity.cautionFee = Math.max(0, (activity.cautionFee || 0) - payout.payableAmount);
+          await activity.save();
+        }
+        const user = await User.findById(payout.beneficiaryId);
+        if (user) {
+          user.transactions.push({
+            txRef: payout.requestId,
+            title: `Caution Fee Refund (${payout.propertyRef})`,
+            category: 'Caution Refund',
+            amount: payout.payableAmount,
+            type: 'credit',
+            status: 'Completed',
+          });
+          await user.save();
+        }
+      }
+
+      // Log into Master OutwardTransaction Audit History
+      await OutwardTransaction.create({
+        txnId: `TXN-${Math.floor(10000 + Math.random() * 90000)}`,
+        propertyId: payout.beneficiaryCode || payout.requestId,
+        propertyName: payout.propertyRef || payout.streamTitle,
+        description: `${payout.streamTitle}: ${payout.notes || payout.feeType}`,
+        deductionType: payout.streamId === 'caution-refund' ? 'CAUTION_REFUND' : 'DIRECT_DISBURSEMENT',
+        providerName: payout.beneficiaryName,
+        providerGmail: payout.beneficiaryEmail || `${payout.streamId}@asamaria.com`,
+        grossInvoice: payout.requestedAmount,
+        tenantDebitedTotal: payout.requestedAmount,
+        providerNetPaid: payout.payableAmount,
+        platformFeeEarned: 0,
+        status: 'COMPLETED',
+      });
+
+      payout.paidAt = new Date();
+    }
+
+    payout.stage = stage;
+    payout.processedBy = req.user?.email || req.user?.fullName || 'Finance Admin';
+    await payout.save();
+
+    return res.status(200).json({
+      success: true,
+      message: `Payout ${payout.requestId} updated to ${stage}.`,
+      request: payout,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ============================================================================
+// 9. PROPERTY RENTALS & CAUTION DEDUCTION LEDGER (PropertyLedgerManager.jsx)
+// ============================================================================
+export const getPropertyCautionLedgers = async (req, res, next) => {
+  try {
+    const [rentalActivities, agents, counsels, workers] = await Promise.all([
+      Activity.find({ kind: { $in: ['Rental', 'Short-Let'] } })
+        .populate('user', 'name email cautionEscrows')
+        .populate('property', 'title location address'),
+      Agent.find({}).select('name email bankAccounts availableBalance'),
+      LegalCounsel.find({}).select('name firmName email'),
+      Workforce.find({}).select('name serviceCategory email'),
+    ]);
+
+    // Group active/escrow rental activities by property
+    const propertyMap = {};
+    rentalActivities.forEach((act) => {
+      if (!act.property || !act.user) return;
+      const propId = act.property._id.toString();
+      if (!propertyMap[propId]) {
+        propertyMap[propId] = {
+          id: propId,
+          code: `PROP-${propId.slice(-4).toUpperCase()}`,
+          name: act.property.title || act.title,
+          address: act.property.location || act.location || 'Lagos, Nigeria',
+          totalUnits: 0,
+          tenants: [],
+        };
+      }
+      propertyMap[propId].totalUnits += 1;
+      propertyMap[propId].tenants.push({
+        id: act._id.toString(),
+        activityId: act.activityId,
+        userId: act.user._id.toString(),
+        name: act.user.name,
+        unit: `Unit ${propertyMap[propId].totalUnits}`,
+        email: act.user.email,
+        cautionFee: act.cautionFee || 0,
+        leaseStatus: act.status === 'Completed' ? 'EXPIRED_HOLD' : 'ACTIVE',
+        leaseEnd: act.updatedAt.toISOString().split('T')[0],
+      });
+    });
+
+    // Build distinct service provider lookup keyed by unique Gmail
+    const providers = {};
+    for (const w of workers) {
+      const wallet = await getOrCreatePartnerWallet('Workforce', w);
+      providers[w.email.toLowerCase()] = {
+        name: `${w.name} (${w.serviceCategory})`,
+        balance: wallet.availableBalance,
+        bank: `${wallet.bankName} (${wallet.accountNumber})`,
+        model: 'Workforce',
+        id: w._id.toString(),
+      };
+    }
+    for (const a of agents) {
+      const bank = a.bankAccounts?.find((b) => b.isPrimary) || a.bankAccounts?.[0];
+      providers[a.email.toLowerCase()] = {
+        name: a.name,
+        balance: a.availableBalance || 0,
+        bank: bank ? `${bank.bankName} (${bank.accountNumber})` : 'Agent Wallet',
+        model: 'Agent',
+        id: a._id.toString(),
+      };
+    }
+    for (const c of counsels) {
+      const wallet = await getOrCreatePartnerWallet('LegalCounsel', c);
+      providers[c.email.toLowerCase()] = {
+        name: c.firmName || c.name,
+        balance: wallet.availableBalance,
+        bank: `${wallet.bankName} (${wallet.accountNumber})`,
+        model: 'LegalCounsel',
+        id: c._id.toString(),
+      };
+    }
+
+    return res.status(200).json({
+      success: true,
+      properties: Object.values(propertyMap),
+      providers,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const executePropertyCautionDeduction = async (req, res, next) => {
+  try {
+    const {
+      propertyId,
+      deductionMode, // 'SHARED' or 'SINGLE'
+      targetActivityId,
+      billAmount,
+      serviceDescription,
+      targetGmail,
+    } = req.body;
+
+    const grossBill = Number(billAmount);
+    if (!grossBill || grossBill <= 0 || !targetGmail || !serviceDescription) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid billAmount, targetGmail, and serviceDescription are required.',
+      });
+    }
+
+    const cleanEmail = targetGmail.trim().toLowerCase();
+
+    // Locate distinct provider by Gmail across Workforce, Agent, LegalCounsel
+    let providerType = 'Workforce';
+    let providerDoc = await Workforce.findOne({ email: cleanEmail });
+    if (!providerDoc) {
+      providerType = 'Agent';
+      providerDoc = await Agent.findOne({ email: cleanEmail });
+    }
+    if (!providerDoc) {
+      providerType = 'LegalCounsel';
+      providerDoc = await LegalCounsel.findOne({ email: cleanEmail });
+    }
+
+    if (!providerDoc) {
+      return res.status(404).json({
+        success: false,
+        message: `Gmail "${targetGmail}" is not registered as a verified service provider, agent, or legal counsel.`,
+      });
+    }
+
+    // Dual 2.5% calculation (total 5% platform fee)
+    const clientFee = Math.round(grossBill * 0.025 * 100) / 100;
+    const providerFee = Math.round(grossBill * 0.025 * 100) / 100;
+    const totalTenantDebit = grossBill + clientFee;
+    const netProviderCredit = grossBill - providerFee;
+    const platformFeeEarned = clientFee + providerFee;
+
+    let targetActivities = [];
+    if (deductionMode === 'SHARED') {
+      targetActivities = await Activity.find({
+        property: propertyId,
+        kind: { $in: ['Rental', 'Short-Let'] },
+      }).populate('user', 'name email');
+    } else {
+      const single = await Activity.findById(targetActivityId).populate('user', 'name email');
+      if (single) targetActivities = [single];
+    }
+
+    if (targetActivities.length === 0) {
+      return res.status(404).json({ success: false, message: 'No eligible tenant caution ledgers found.' });
+    }
+
+    const perTenantShare =
+      deductionMode === 'SHARED'
+        ? Math.round((totalTenantDebit / targetActivities.length) * 100) / 100
+        : totalTenantDebit;
+
+    const affectedTenants = [];
+    for (const act of targetActivities) {
+      act.cautionFee = Math.max(0, (act.cautionFee || 0) - perTenantShare);
+      await act.save();
+      affectedTenants.push({
+        userId: act.user?._id,
+        activityId: act._id,
+        name: act.user?.name || 'Tenant',
+        debitedAmount: perTenantShare,
+      });
+    }
+
+    // Credit Provider Wallet (-2.5%)
+    if (providerType === 'Agent') {
+      providerDoc.availableBalance = (providerDoc.availableBalance || 0) + netProviderCredit;
+      providerDoc.transactions.push({
+        txRef: `DED-${Date.now()}`,
+        title: serviceDescription,
+        category: 'Inspection Fee',
+        amount: netProviderCredit,
+        type: 'credit',
+        status: 'Completed',
+      });
+      await providerDoc.save();
+    } else {
+      const wallet = await getOrCreatePartnerWallet(providerType, providerDoc);
+      wallet.availableBalance = (wallet.availableBalance || 0) + netProviderCredit;
+      await wallet.save();
+    }
+
+    const propertyDoc = await Property.findById(propertyId);
+    const txn = await OutwardTransaction.create({
+      txnId: `TXN-${Math.floor(10000 + Math.random() * 90000)}`,
+      propertyId: `PROP-${propertyId.toString().slice(-4).toUpperCase()}`,
+      propertyObjectId: propertyDoc?._id || null,
+      propertyName: propertyDoc?.title || targetActivities[0].title,
+      description: serviceDescription,
+      deductionType: deductionMode === 'SHARED' ? 'SHARED_COMPOUND' : 'SINGLE_TENANT',
+      providerName: providerDoc.firmName || providerDoc.name,
+      providerGmail: cleanEmail,
+      grossInvoice: grossBill,
+      tenantDebitedTotal: totalTenantDebit,
+      providerNetPaid: netProviderCredit,
+      platformFeeEarned,
+      affectedTenants,
+      status: 'COMPLETED',
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Debited caution fee(s) and credited ₦${netProviderCredit.toLocaleString()} to ${cleanEmail}.`,
+      transaction: txn,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ============================================================================
+// 10. MASTER OUTWARD PAYOUT HISTORY (FinancialPayoutHistoryManager.jsx)
+// ============================================================================
+export const getOutwardTransactionHistory = async (req, res, next) => {
+  try {
+    const { startDate, endDate, type, search } = req.query;
+    const query = {};
+
+    if (type && type !== 'ALL') {
+      query.deductionType = type;
+    }
+
+    if (startDate || endDate) {
+      query.createdAt = {};
+      if (startDate) query.createdAt.$gte = new Date(`${startDate}T00:00:00.000Z`);
+      if (endDate) query.createdAt.$lte = new Date(`${endDate}T23:59:59.999Z`);
+    }
+
+    if (search) {
+      query.$or = [
+        { txnId: { $regex: search, $options: 'i' } },
+        { propertyName: { $regex: search, $options: 'i' } },
+        { description: { $regex: search, $options: 'i' } },
+        { providerGmail: { $regex: search, $options: 'i' } },
+        { providerName: { $regex: search, $options: 'i' } },
+      ];
+    }
+
+    const txns = await OutwardTransaction.find(query).sort({ createdAt: -1 });
+
+    const formatted = txns.map((t) => ({
+      id: t.txnId,
+      _id: t._id,
+      date: t.createdAt.toISOString().split('T')[0],
+      propertyName: t.propertyName,
+      propertyId: t.propertyId,
+      description: t.description,
+      deductionType: t.deductionType,
+      providerName: t.providerName,
+      providerGmail: t.providerGmail,
+      grossInvoice: t.grossInvoice,
+      tenantDebitedTotal: t.tenantDebitedTotal,
+      providerNetPaid: t.providerNetPaid,
+      platformFeeEarned: t.platformFeeEarned,
+      status: t.status,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      transactions: formatted,
+    });
+  } catch (error) {
+    next(error);
+  }
+};

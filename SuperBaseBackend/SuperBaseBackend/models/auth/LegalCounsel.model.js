@@ -1,0 +1,28 @@
+import mongoose from 'mongoose';
+
+const legalCounselSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, trim: true },
+    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    phone: { type: String, required: true, trim: true },
+    password: { type: String, required: true },
+    legalRollNumber: { type: String, required: true, unique: true, trim: true },
+    role: { type: String, default: 'LEGAL' },
+    avatar: { type: String, default: '' }, // Profile Picture URL
+    isVerified: { type: Boolean, default: false },
+    status: { type: String, enum: ['Pending', 'Active', 'Suspended'], default: 'Pending' },
+
+    firmName: { type: String, trim: true, default: '' },
+    specialties: [{ type: String, enum: ['rentals', 'sales', 'commercial', 'general'] }],
+    areas: [{ type: String, trim: true }],
+    availability: { type: String, enum: ['available', 'busy', 'unavailable'], default: 'available' },
+    maxCases: { type: Number, default: 10 },
+    standardRate: { type: Number, default: 9, min: 0, max: 100 },
+    minRate: { type: Number, default: 5, min: 0, max: 100 },
+    rating: { type: Number, default: 0 },
+    completedCases: { type: Number, default: 0 },
+  },
+  { timestamps: true }
+);
+
+export const LegalCounsel = mongoose.model('LegalCounsel', legalCounselSchema);

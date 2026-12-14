@@ -1,0 +1,53 @@
+import mongoose from 'mongoose';
+
+const tradeCredentialSchema = new mongoose.Schema(
+  {
+    tradeName: { type: String, required: true },
+    tradeKey: { type: String, default: '' },
+    status: { type: String, enum: ['Verified', 'Pending Verification'], default: 'Verified' },
+    associationName: { type: String, default: '' },
+    associationRefNumber: { type: String, default: '' },
+    executiveName: { type: String, default: '' },
+    executivePhone: { type: String, default: '' },
+    workmanshipCertUrl: { type: String, default: '' },
+    workmanshipCertName: { type: String, default: '' },
+  },
+  { _id: true }
+);
+
+const workforceSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: [true, 'Full name is required'], trim: true },
+    email: { type: String, required: [true, 'Email is required'], unique: true, lowercase: true, trim: true },
+    phone: { type: String, required: [true, 'Phone number is required'], trim: true },
+    password: { type: String, required: [true, 'Password is required'] },
+    serviceCategory: { type: String, required: [true, 'Service category is required'] },
+    tradeKey: { type: String, default: 'general', lowercase: true, trim: true },
+    companyName: { type: String, default: '' },
+    areas: { type: [String], default: ['Lekki', 'Victoria Island', 'Ikoyi', 'Ikeja'] },
+    maxJobs: { type: Number, default: 5 },
+    rating: { type: Number, default: 4.9 },
+    dutyStatus: {
+      type: String,
+      enum: ['Available', 'On Site', 'Off Duty'],
+      default: 'Available',
+    },
+    trades: [tradeCredentialSchema],
+    governmentIdUrl: { type: String, default: '' },
+    governmentIdName: { type: String, default: '' },
+    bankName: { type: String, default: '' },
+    accountNumber: { type: String, default: '' },
+    accountName: { type: String, default: '' },
+    role: { type: String, default: 'SERVICE' },
+    isVerified: { type: Boolean, default: false },
+    status: {
+      type: String,
+      enum: ['active', 'Active', 'ACTIVE', 'suspended', 'Suspended', 'SUSPENDED', 'Pending', 'PENDING', 'Frozen', 'FROZEN'],
+      default: 'Active',
+    },
+  },
+  { timestamps: true }
+);
+
+export const Workforce = mongoose.model('Workforce', workforceSchema);
+export default Workforce;
