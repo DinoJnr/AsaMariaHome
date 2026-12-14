@@ -7,10 +7,15 @@ import {
   deleteWorker,
 } from '../../controller/superbaseadmin/superBaseAccess.controller.js';
 import { loginStaffWorker } from '../../controller/auth/staffAuth.controller.js';
-const  router = express.Router();
+import { protect, authorize } from '../../middlewares/auth.middleware.js';
 
-// Staff Portal Login Route
+const router = express.Router();
+
+// Public Staff Portal Login Route
 router.post('/staff-login', loginStaffWorker);
+
+// Protected Super Admin Worker Management Routes
+router.use(protect, authorize('SUPER_ADMIN'));
 
 router.get('/workers', getAllWorkers);
 router.post('/workers', registerWorker);

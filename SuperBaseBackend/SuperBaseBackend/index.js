@@ -1,5 +1,7 @@
 import express from "express";
 import cors from "cors";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
 import mongoose from "mongoose";
 import dotenv from "dotenv";
 
@@ -26,18 +28,64 @@ import legalAssignRoutes from './routes/legalroutes/legalAssign.routes.js';
 import legalDirectiveRoutes from './routes/legalroutes/legalDirective.routes.js';
 import activityLegalRoutes from './routes/legalroutes/activityLegal.routes.js';
 import legalProfileRoutes from './routes/legalroutes/legalProfile.routes.js';
-import superBaseroutes from './routes/superbaseadmin/superBase.routes.js'
+import superBaseroutes from './routes/superbaseadmin/superBase.routes.js';
 import buildConsultingRoutes from './routes/build/buildConsulting.routes.js';
 import financeRoutes from './routes/finance/finance.routes.js';
+import { protect } from './middlewares/auth.middleware.js';
 import { errorHandler } from './utils/error.js';
 
 dotenv.config();
 
+if (!process.env.JWT_SECRET) {
+  console.error("FATAL: JWT_SECRET environment variable is missing.");
+  process.exit(1);
+}
+
 const app = express();
 
-app.use(cors());
-app.use(express.urlencoded({ extended: true }));
-app.use(express.json());
+// Security Headers
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+  })
+);
+
+// CORS Whitelist
+const allowedOrigins = process.env.ALLOWED_ORIGINS
+  ? process.env.ALLOWED_ORIGINS.split(",").map((o) => o.trim())
+  : [
+      "http://localhost:5173",
+      "http://localhost:5174",
+      "http://localhost:5175",
+      "http://localhost:5176",
+      "http://localhost:5177",
+      "http://localhost:5178",
+      "http://localhost:3000",
+    ];
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error("Not allowed by CORS"));
+    },
+    credentials: true,
+  })
+);
+
+app.use(express.urlencoded({ extended: true, limit: "10mb" }));
+app.use(express.json({ limit: "10mb" }));
+
+// Rate Limiters
+const authRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: "Too many requests, please try again later." },
+});
 
 const URI = process.env.MONGO_URI;
 
@@ -60,11 +108,9 @@ mongoose
   });
 
 // Routes
-
-// ...
 app.use('/finance', financeRoutes);
-app.use("/userauth", userAuthRouter);
-app.use("/agentauth", agentAuthRouter);
+app.use("/userauth", authRateLimiter, userAuthRouter);
+app.use("/agentauth", authRateLimiter, agentAuthRouter);
 app.use("/agent/properties", agentPropertyRoutes);
 app.use("/user/properties", propertyRoutes);
 app.use("/users", userProfileRoutes);
@@ -72,8 +118,9 @@ app.use("/wallet", userWalletRouter);
 app.use("/agents", agentProfileRoutes);
 app.use("/agentw", agentWalletRoutues);
 app.use("/legal", legalAuthRouter);
-app.use("/workforce", workforceRouter);
-app.use("/superbiz", superBizPortalRoutes);
+app.use("/legal", legalDirectiveRoutes);
+app.use("/workforce", authRateLimiter, workforceRouter);
+app.use("/superbiz", authRateLimiter, superBizPortalRoutes);
 app.use("/superbase/access", superBaseAccessRoutes);
 app.use("/superbase/settings", systemSettingsRoutes);
 app.use("/construction-partner", constructionPartnerRoutes);
@@ -81,22 +128,14 @@ app.use("/inspection", inspectionRoutes);
 app.use("/userEscrow", userEscrowRouter);
 app.use("/agentDashboard", agentDashboardRoutes);
 
-app.use('/uploads', express.static('uploads'));
+// Protect legacy local uploads behind authentication
+app.use('/uploads', protect, express.static('uploads'));
 app.use('/legal-assign', legalAssignRoutes);
-
-// FIXED: Mounted under /legal so router handles /directives endpoints
-app.use('/legal', legalDirectiveRoutes);
-
 app.use('/escrow', activityLegalRoutes);
 app.use('/legalprofile', legalProfileRoutes);
-app.use("/superbase", superBaseroutes )
-
-
-// ...
+app.use("/superbase", superBaseroutes);
 app.use('/maintenance', maintenanceRoutes);
-// ...
 app.use('/build-consulting', buildConsultingRoutes);
-// app.use('/escrow', )
 
 app.use(errorHandler); // keep last
 

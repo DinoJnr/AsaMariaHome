@@ -1,4 +1,5 @@
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import {
   authenticateGateway,
   registerSuperBizAdmin,
@@ -8,21 +9,32 @@ import {
   loginSuperBizAdmin,
   getAdminProfile,
   updateAdminProfile,
-  updateAdminPassword
+  updateAdminPassword,
 } from '../../controller/auth/superbizAuth.controller.js';
-import { protect } from '../../middlewares/auth.middleware.js';
+import { protect, authorize } from '../../middlewares/auth.middleware.js';
 
 const router = express.Router();
 
-// Public Routes
-router.post('/gate-auth', authenticateGateway);
-router.post('/register', registerSuperBizAdmin);
-router.post('/login', loginSuperBizAdmin);
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 10, // Limit each IP to 10 login/gate attempts per 15 mins
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Too many authentication attempts. Please try again after 15 minutes.',
+  },
+});
 
-// Protected Admin Operations
-router.get('/admins', protect, getAllAdmins);
-router.patch('/admins/:id/status', protect, toggleAdminStatus);
-router.delete('/admins/:id', protect, deleteAdmin);
+// Public Login & Gateway Routes (Rate-Limited)
+router.post('/gate-auth', authLimiter, authenticateGateway);
+router.post('/login', authLimiter, loginSuperBizAdmin);
+
+// Protected Super Admin Management Routes
+router.post('/register', protect, authorize('SUPER_ADMIN'), registerSuperBizAdmin);
+router.get('/admins', protect, authorize('SUPER_ADMIN'), getAllAdmins);
+router.patch('/admins/:id/status', protect, authorize('SUPER_ADMIN'), toggleAdminStatus);
+router.delete('/admins/:id', protect, authorize('SUPER_ADMIN'), deleteAdmin);
 
 // Protected Profile Operations
 router.get('/profile', protect, getAdminProfile);

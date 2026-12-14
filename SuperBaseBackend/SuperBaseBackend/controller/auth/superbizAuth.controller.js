@@ -1,32 +1,39 @@
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { SuperBizAdmin } from '../../models/auth/SuperBizAdmin.model.js';
 
-// Verify Master Secret Key at System Gate
+const safeEqual = (a, b) => {
+  const x = crypto.createHash('sha256').update(String(a)).digest();
+  const y = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(x, y);
+};
+
 // POST /superbiz/gate-auth
 export const authenticateGateway = async (req, res) => {
-  const { masterPasscode } = req.body;
-  const validPasscode = process.env.MASTER_PASSCODE || 'SUPERBIZ2026';
+  const { masterPasscode } = req.body || {};
+  const validPasscode = process.env.MASTER_PASSCODE;
+  const secret = process.env.JWT_SECRET;
 
-  if (masterPasscode !== validPasscode) {
+  if (!validPasscode || !secret) {
+    console.error('MASTER_PASSCODE or JWT_SECRET is not configured.');
+    return res.status(500).json({ success: false, message: 'Server is not configured.' });
+  }
+
+  if (!masterPasscode || !safeEqual(masterPasscode, validPasscode)) {
     return res.status(401).json({ success: false, message: 'Invalid Master Passcode.' });
   }
 
-  // Issue administrative token with an ID payload so protect middleware validates it cleanly
   const token = jwt.sign(
-    { id: 'system_gate_master', role: 'SUPER_ADMIN' },
-    process.env.JWT_SECRET || 'fallback_secret',
-    { expiresIn: '1d' }
+    { id: 'system_gate_master', role: 'SUPER_ADMIN', gateVerified: true },
+    secret,
+    { expiresIn: '1h' }
   );
 
-  res.json({
-    success: true,
-    message: 'Master Passcode Authenticated',
-    token,
-  });
+  res.json({ success: true, message: 'Master Passcode Authenticated', token });
 };
 
-// Register SuperBiz Admin
+// POST /superbiz/register (Protected by SUPER_ADMIN in routes)
 export const registerSuperBizAdmin = async (req, res) => {
   try {
     const { fullName, email, password, role } = req.body || {};
@@ -34,6 +41,11 @@ export const registerSuperBizAdmin = async (req, res) => {
     if (!fullName || !email || !password) {
       return res.status(400).json({ message: 'All fields are required.' });
     }
+
+    const allowedRoles = ['SUPER_ADMIN', 'SUB_ADMIN'];
+    const assignedRole = allowedRoles.includes((role || '').toUpperCase())
+      ? role.toUpperCase()
+      : 'SUB_ADMIN';
 
     const existingAdmin = await SuperBizAdmin.findOne({ email: email.toLowerCase().trim() });
     if (existingAdmin) {
@@ -47,7 +59,7 @@ export const registerSuperBizAdmin = async (req, res) => {
       fullName,
       email: email.toLowerCase().trim(),
       password: hashedPassword,
-      role: role || 'SUB_ADMIN',
+      role: assignedRole,
       status: 'ACTIVE',
     });
 
@@ -63,13 +75,18 @@ export const registerSuperBizAdmin = async (req, res) => {
       },
     });
   } catch (error) {
-    return res.status(500).json({ message: 'Server error.', error: error.message });
+    return res.status(500).json({ message: 'Server error.' });
   }
 };
 
-// Login SuperBiz Admin
+// POST /superbiz/login
 export const loginSuperBizAdmin = async (req, res) => {
   try {
+    const secret = process.env.JWT_SECRET;
+    if (!secret) {
+      return res.status(500).json({ message: 'Server authentication misconfiguration.' });
+    }
+
     const { email, password } = req.body || {};
 
     if (!email || !password) {
@@ -91,8 +108,8 @@ export const loginSuperBizAdmin = async (req, res) => {
     }
 
     const token = jwt.sign(
-      { id: admin._id, role: admin.role },
-      process.env.JWT_SECRET || 'fallback_secret',
+      { id: admin._id, role: admin.role, accountType: 'SUPER_BIZ_ADMIN' },
+      secret,
       { expiresIn: '7d' }
     );
 
@@ -111,7 +128,7 @@ export const loginSuperBizAdmin = async (req, res) => {
     });
   } catch (error) {
     console.error('SuperBiz Login Error:', error);
-    return res.status(500).json({ message: 'Server error during authentication.', error: error.message });
+    return res.status(500).json({ message: 'Server error during authentication.' });
   }
 };
 
@@ -129,11 +146,11 @@ export const getAdminProfile = async (req, res) => {
     }
     return res.status(200).json(admin);
   } catch (error) {
-    return res.status(500).json({ message: 'Server error retrieving profile.', error: error.message });
+    return res.status(500).json({ message: 'Server error retrieving profile.' });
   }
 };
 
-// Update Profile Info (Full Name, Phone, Designation)
+// Update Profile Info
 export const updateAdminProfile = async (req, res) => {
   try {
     const adminId = req.user?._id || req.user?.id;
@@ -163,7 +180,7 @@ export const updateAdminProfile = async (req, res) => {
       },
     });
   } catch (error) {
-    return res.status(500).json({ message: 'Server error updating profile.', error: error.message });
+    return res.status(500).json({ message: 'Server error updating profile.' });
   }
 };
 
@@ -193,7 +210,7 @@ export const updateAdminPassword = async (req, res) => {
 
     return res.status(200).json({ message: 'Password updated successfully.' });
   } catch (error) {
-    return res.status(500).json({ message: 'Server error updating password.', error: error.message });
+    return res.status(500).json({ message: 'Server error updating password.' });
   }
 };
 
@@ -203,7 +220,7 @@ export const getAllAdmins = async (req, res) => {
     const admins = await SuperBizAdmin.find().select('-password').sort({ createdAt: -1 });
     return res.status(200).json(admins);
   } catch (error) {
-    return res.status(500).json({ message: 'Server error listing admins.', error: error.message });
+    return res.status(500).json({ message: 'Server error listing admins.' });
   }
 };
 
@@ -229,7 +246,7 @@ export const toggleAdminStatus = async (req, res) => {
       },
     });
   } catch (error) {
-    return res.status(500).json({ message: 'Server error toggling status.', error: error.message });
+    return res.status(500).json({ message: 'Server error toggling status.' });
   }
 };
 
@@ -242,6 +259,6 @@ export const deleteAdmin = async (req, res) => {
     }
     return res.status(200).json({ message: 'Admin account permanently deleted.' });
   } catch (error) {
-    return res.status(500).json({ message: 'Server error deleting admin.', error: error.message });
+    return res.status(500).json({ message: 'Server error deleting admin.' });
   }
 };
