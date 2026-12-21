@@ -11,7 +11,10 @@ import {
   ComposedChart, Bar, Line, BarChart, AreaChart, Area, Legend,
 } from 'recharts';
 import { fetchWorkersApi, getAllUsersApi } from '../../api/superbaseApi/superBaseAccessControl.api';
-import {getAllSuperbasePartnersApi} from "../../api/superbaseApi/superBaseHub.api"
+import {
+  getAllSuperbasePartnersApi,
+  getSuperbaseLiveTransactionsApi,
+} from "../../api/superbaseApi/superBaseHub.api";
 
 const PORTALS = [
   { id: 'home_admin', label: 'Home Admin' },
@@ -119,13 +122,14 @@ function downloadAudit({ range, partners, workers, userList, transactions, payou
   if (transactions.length) {
     sections.push([
       ['TRANSACTIONS LEDGER'],
-      ['Ref', 'User / Payer', 'Title', 'Category', 'Amount (NGN)', 'Type', 'Status', 'Date'],
+      ['Ref', 'User / Payer', 'Title', 'Category', 'Amount (NGN)', 'Platform Cut (NGN)', 'Type', 'Status', 'Date'],
       ...transactions.map((t) => [
         t.txRef || t.id || t._id,
         t.payerName || t.name || 'User',
         t.title || t.description,
         t.category || '',
         num(t.amount),
+        num(t.platformFee),
         t.type || '',
         t.status || 'Completed',
         t.createdAt || '',
@@ -220,6 +224,7 @@ export default function SuperBaseDashboard({ loaders = {} }) {
   const [userList, setUserList] = useState([]);
   const [externalTx, setExternalTx] = useState([]);
   const [externalPayouts, setExternalPayouts] = useState([]);
+  const [finSummary, setFinSummary] = useState(null);
   const [initialLoading, setInitialLoading] = useState(true);
   const [errors, setErrors] = useState([]);
   const [exporting, setExporting] = useState(false);
@@ -232,12 +237,13 @@ export default function SuperBaseDashboard({ loaders = {} }) {
     if (isInitial) setInitialLoading(true);
     const L = loadersRef.current;
     const userFn = L.user || L.users || getAllUsersApi;
+    const txFn = L.transactions || getSuperbaseLiveTransactionsApi;
 
     const [p, w, u, t, pay] = await Promise.allSettled([
       getAllSuperbasePartnersApi(),
       fetchWorkersApi(),
       userFn(),
-      L.transactions?.(),
+      txFn(),
       L.payouts?.(),
     ]);
 
@@ -262,8 +268,15 @@ export default function SuperBaseDashboard({ loaders = {} }) {
       errs.push('User directory stream interrupted.');
     }
 
-    if (L.transactions && t.status === 'fulfilled') {
-      setExternalTx(toArray(t.value));
+    if (t.status === 'fulfilled') {
+      const payload = t.value?.data ?? t.value;
+      setExternalTx(Array.isArray(payload?.transactions) ? payload.transactions : toArray(payload));
+      if (payload?.financialSummary) {
+        setFinSummary(payload.financialSummary);
+      }
+      if (!L.payouts && Array.isArray(payload?.payouts)) {
+        setExternalPayouts(payload.payouts);
+      }
     }
 
     if (L.payouts && pay.status === 'fulfilled') {
@@ -299,7 +312,7 @@ export default function SuperBaseDashboard({ loaders = {} }) {
     const filteredWorkers = workers.filter(inRange);
     const filteredUsers = userList.filter(inRange);
 
-    // Combine embedded User.model.js transactions with any external transactions
+    // Combine embedded User.model.js transactions with external transactions
     const embeddedUserTx = filteredUsers.flatMap((u) =>
       (u.transactions || []).map((tx) => ({
         ...tx,
@@ -372,12 +385,17 @@ export default function SuperBaseDashboard({ loaders = {} }) {
     const frozenUsers = filteredUsers.filter((u) => u.accountStatus && u.accountStatus !== 'ACTIVE').length;
     const activeUsers = filteredUsers.length - frozenUsers;
 
-    // Transactions Gross & Platform Profit
-    const completedTx = allTransactions.filter((t) =>
-      ['Completed', 'Successful', 'COMPLETED', 'In Escrow'].includes(t.status) || !t.status
+    // Count ONLY client deposits / inflows toward Gross revenue (Total in)
+    const inflowTx = allTransactions.filter(
+      (t) =>
+        t.flowDirection === 'INFLOW' ||
+        (t.type === 'credit' &&
+          ['Completed', 'Successful', 'COMPLETED', 'In Escrow'].includes(t.status))
     );
-    const txGrossInflow = completedTx.reduce((a, t) => a + num(t.amount), 0);
-    const txExplicitProfit = completedTx.reduce(
+    const txGrossInflow = inflowTx.reduce((a, t) => a + num(t.amount), 0);
+
+    // Sum AsaMaria's retained service charges & commissions across all transactions
+    const txExplicitProfit = allTransactions.reduce(
       (a, t) => a + num(t.platformFee ?? t.profit ?? t.commission),
       0
     );
@@ -398,18 +416,22 @@ export default function SuperBaseDashboard({ loaders = {} }) {
     const externalPayoutsTotal = externalPayouts.reduce((a, p) => a + num(p.amount ?? p.amt), 0);
 
     const grossRevenue =
-      txGrossInflow > 0 || userWallet > 0
-        ? txGrossInflow + userWallet
-        : partnerPaid + partnerWallet + partnerPending;
+      range === 'ALL_TIME' && finSummary
+        ? num(finSummary.totalClientDepositedIn) + userWallet
+        : txGrossInflow + userWallet;
 
-    const totalPaidOut = partnerPaid;
+    const totalPaidOut =
+      range === 'ALL_TIME' && finSummary
+        ? Math.max(partnerPaid, num(finSummary.totalPaidOut))
+        : partnerPaid;
+
     const totalUnpaidLiabilities =
       partnerPending + partnerWallet + externalPayoutsTotal + escrowLocked + userWallet;
 
     const netPlatformProfit =
-      txExplicitProfit > 0
-        ? txExplicitProfit
-        : Math.max(0, grossRevenue - totalPaidOut - totalUnpaidLiabilities);
+      range === 'ALL_TIME' && finSummary
+        ? num(finSummary.netPlatformProfit)
+        : txExplicitProfit;
 
     // Agent Sign-Up Trend & Status Fallback
     const allAgents = filteredPartners.filter((p) => p.partnerCategory === 'Agents');
@@ -434,18 +456,22 @@ export default function SuperBaseDashboard({ loaders = {} }) {
       { label: 'With Wallet Balance', count: allAgents.filter((a) => num(a.financials?.availableWalletBalance) > 0).length },
     ];
 
-    // Monthly Money Flow
+    // Monthly Money Flow (Inflows vs Outflows vs Platform Profit)
     const txMonths = {};
-    completedTx.forEach((t) => {
+    allTransactions.forEach((t) => {
       const dt = dateOf(t);
       if (!dt) return;
       const key = dt.toISOString().slice(0, 7);
       if (!txMonths[key]) txMonths[key] = { inflow: 0, payout: 0, profit: 0 };
       const amt = num(t.amount);
       const prof = num(t.platformFee ?? t.profit ?? t.commission);
-      txMonths[key].inflow += amt;
+
+      if (t.flowDirection === 'INFLOW' || t.type === 'credit') {
+        txMonths[key].inflow += amt;
+      } else if (t.flowDirection === 'OUTFLOW' || t.type === 'debit') {
+        txMonths[key].payout += amt;
+      }
       txMonths[key].profit += prof;
-      txMonths[key].payout += prof > 0 ? Math.max(0, amt - prof) : 0;
     });
     const capitalFlow = Object.keys(txMonths)
       .sort()
@@ -463,7 +489,10 @@ export default function SuperBaseDashboard({ loaders = {} }) {
         id: `tx-${t.id ?? t._id ?? idx}`,
         type: 'TRANSACTION',
         badge: t.status || 'Completed',
-        badgeColor: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10',
+        badgeColor:
+          t.flowDirection === 'OUTFLOW'
+            ? 'text-amber-400 border-amber-500/30 bg-amber-500/10'
+            : 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10',
         title: t.payerName || t.name || 'Platform Payment',
         detail: t.description || t.title || 'Transaction recorded',
         amount: short(t.amount),
@@ -558,6 +587,7 @@ export default function SuperBaseDashboard({ loaders = {} }) {
       filteredWorkers,
       filteredUsers,
       allTransactions,
+      inflowCount: inflowTx.length,
       byCat,
       grossRevenue,
       netPlatformProfit,
@@ -595,7 +625,7 @@ export default function SuperBaseDashboard({ loaders = {} }) {
         .filter((p) => p.partnerCategory !== 'Agents' && !p.isVerified)
         .slice(0, 5),
     };
-  }, [partners, workers, userList, externalTx, externalPayouts, inRange]);
+  }, [partners, workers, userList, externalTx, externalPayouts, finSummary, inRange, range]);
 
   const handleExport = () => {
     setExporting(true);
@@ -609,7 +639,7 @@ export default function SuperBaseDashboard({ loaders = {} }) {
         payouts: d.pendingPayoutRows,
         activeRents: d.activeRents,
         totals: {
-          'Gross Revenue / Total Inflow (NGN)': d.grossRevenue,
+          'Gross Revenue / Client Deposits In (NGN)': d.grossRevenue,
           'Net Platform Profit (NGN)': d.netPlatformProfit,
           'Total Money Paid Out (NGN)': d.totalPaidOut,
           'Total Unpaid / Pending Liabilities (NGN)': d.totalUnpaidLiabilities,
@@ -657,7 +687,7 @@ export default function SuperBaseDashboard({ loaders = {} }) {
       label: 'Gross revenue (Total in)',
       value: short(d.grossRevenue),
       raw: naira(d.grossRevenue),
-      sub: `${d.allTransactions.length.toLocaleString()} transactions recorded`,
+      sub: `${d.inflowCount.toLocaleString()} client deposits recorded`,
       icon: Wallet,
       color: '#f59e0b',
       spark: d.capitalFlow.length ? d.capitalFlow.map((x) => x.inflow) : d.byCat.map((c) => c.paid + c.wallet + c.pending),
@@ -668,7 +698,7 @@ export default function SuperBaseDashboard({ loaders = {} }) {
       value: short(d.netPlatformProfit),
       raw: naira(d.netPlatformProfit),
       sub: d.grossRevenue > 0
-        ? `${((d.netPlatformProfit / d.grossRevenue) * 100).toFixed(1)}% net margin`
+        ? `${((d.netPlatformProfit / d.grossRevenue) * 100).toFixed(1)}% retained service cuts`
         : 'Platform commissions & fees',
       icon: TrendingUp,
       color: '#10b981',
@@ -679,7 +709,7 @@ export default function SuperBaseDashboard({ loaders = {} }) {
       label: 'Total money paid out',
       value: short(d.totalPaidOut),
       raw: naira(d.totalPaidOut),
-      sub: `Disbursed across ${d.filteredPartners.length} partners`,
+      sub: `Disbursed across ${d.filteredPartners.length} partners & sites`,
       icon: CreditCard,
       color: '#3b82f6',
       spark: d.byCat.map((c) => c.paid),

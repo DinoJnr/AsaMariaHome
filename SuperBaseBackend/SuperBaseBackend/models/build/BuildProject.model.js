@@ -116,7 +116,8 @@ const buildProjectSchema = new mongoose.Schema(
 
     // Escrow & Construction Progress
     fundedAmount: { type: Number, default: 0 },
-    settledPartnerAmount: { type: Number, default: 0 },
+    settledPartnerAmount: { type: Number, default: 0 }, // partner's 10% only
+    sitePaidAmount: { type: Number, default: 0 }, // construction money wired to site
     completionPercentage: { type: Number, default: 0 },
     currentPhase: { type: String, default: 'Awaiting Partner Assignment' },
     transactions: [escrowTransactionSchema],

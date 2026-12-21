@@ -13,30 +13,18 @@ import {
   Save,
   Snowflake,
   Ban,
-  Trash2,
   Phone,
   Mail,
-  MapPin,
-  Fingerprint,
-  Receipt,
   Wallet,
   Award,
-  CheckCircle2,
-  ShieldCheck,
   ShieldAlert,
   BadgeCheck,
   Loader2
 } from 'lucide-react';
-// import {
-//   getAllPartnersApi,
-//   togglePartnerVerificationApi,
-//   togglePartnerStatusApi
-// } from '../../api/superbaseApi/superBaseAccessControl.api';
 import {
   getAllSuperbasePartnersApi as getAllPartnersApi,
   toggleSuperbasePartnerVerificationApi as togglePartnerVerificationApi,
   toggleSuperbasePartnerStatusApi as togglePartnerStatusApi,
-  updateSuperbasePartnerProfileApi,
 } from '../../api/superbaseApi/superBaseHub.api';
 
 export default function SuperBaseStaffPartners() {
@@ -235,7 +223,7 @@ export default function SuperBaseStaffPartners() {
               <p className="text-lg font-black font-mono text-emerald-400 mt-0.5">{grandMetrics.verifiedCount}</p>
             </div>
             <div className="px-3 py-2 text-center border-l border-slate-800">
-              <p className="text-[10px] font-mono text-slate-400 uppercase">Available Wallet</p>
+              <p className="text-[10px] font-mono text-slate-400 uppercase">Available To Initiate</p>
               <p className="text-lg font-black font-mono text-amber-400 mt-0.5">₦{(grandMetrics.totalWalletAvailable / 1000000).toFixed(2)}M</p>
             </div>
             <div className="px-3 py-2 text-center border-l border-slate-800">
@@ -317,7 +305,7 @@ export default function SuperBaseStaffPartners() {
                 <th className="p-4">Assignment Verification</th>
                 <th className="p-4">Account Status</th>
                 <th className="p-4">Total Amount Paid</th>
-                <th className="p-4">Available Wallet</th>
+                <th className="p-4">Available To Initiate</th>
                 <th className="p-4 text-center">Admin Controls</th>
               </tr>
             </thead>
@@ -662,7 +650,11 @@ export default function SuperBaseStaffPartners() {
               <div className="space-y-4 text-xs">
                 <div className="p-4 bg-slate-900 text-white rounded-2xl flex justify-between items-center">
                   <div>
-                    <span className="text-[10px] font-mono text-slate-400 uppercase">Available Wallet Balance</span>
+                    <span className="text-[10px] font-mono text-slate-400 uppercase">
+                      {selectedPartnerModal.partnerCategory === 'Construction Firm'
+                        ? 'Available To Initiate'
+                        : 'Available Wallet Balance'}
+                    </span>
                     <p className="text-lg font-mono font-bold text-emerald-400">₦{(selectedPartnerModal.financials?.availableWalletBalance || 0).toLocaleString()}</p>
                   </div>
                   <div>

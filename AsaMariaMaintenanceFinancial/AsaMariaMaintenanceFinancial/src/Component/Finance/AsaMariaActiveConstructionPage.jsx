@@ -42,25 +42,43 @@ export default function AsaMariaActiveConstructionPage() {
 
   const activeProject = projects.find((p) => p.id === selectedProjectId) || projects[0] || null;
 
+  const feePct = activeProject?.serviceChargePercent || 12.5;
+  const divisor = 1 + feePct / 100;
+
   const clientFundingRatio = activeProject
     ? Math.min(1, activeProject.totalClientDeposited / (activeProject.grandTotalWithFee || 1))
     : 0;
 
-  const asamariaTotalEarnedFee = activeProject
-    ? (activeProject.totalClientDeposited / 1.125) * 0.125
+  // Add-on markup math: Base Project Cost = Deposited / 1.125
+  const constructionNetPoolEarned = activeProject
+    ? activeProject.netSitePool ?? Math.round(activeProject.totalClientDeposited / divisor)
     : 0;
 
-  const constructionNetPoolEarned = activeProject
-    ? activeProject.totalClientDeposited - asamariaTotalEarnedFee
+  const totalServiceChargeEarned = activeProject
+    ? activeProject.totalServiceCharge ??
+      Math.max(0, activeProject.totalClientDeposited - constructionNetPoolEarned)
+    : 0;
+
+  const contractorFeeShare = activeProject
+    ? activeProject.contractorFeeShare ?? Math.round(constructionNetPoolEarned * 0.10)
+    : 0;
+
+  const asamariaPlatformShare = activeProject
+    ? activeProject.asamariaFeeShare ??
+      Math.max(0, totalServiceChargeEarned - contractorFeeShare)
     : 0;
 
   const remainingUnpaidConstructionPool = activeProject
-    ? Math.max(0, constructionNetPoolEarned - activeProject.constructionPaidOutToSite)
+    ? Math.max(0, constructionNetPoolEarned - (activeProject.constructionPaidOutToSite || 0))
     : 0;
 
   const remainingToCompleteBaseBudget = activeProject
     ? Math.max(0, activeProject.baseProjectCost - constructionNetPoolEarned)
     : 0;
+
+  const previewBase = Number(depositAmount) > 0 ? Math.round(Number(depositAmount) / divisor) : 0;
+  const previewContractor = Math.round(previewBase * 0.10);
+  const previewAsamaria = Math.max(0, Number(depositAmount) - previewBase - previewContractor);
 
   const handleRecordClientDeposit = async (e) => {
     e.preventDefault();
@@ -72,7 +90,7 @@ export default function AsaMariaActiveConstructionPage() {
       setDepositAmount('');
       setFeedbackMsg({
         type: 'success',
-        text: `Recorded client deposit of ${NGN(num)}. AsaMaria 12.5% platform fee & 87.5% site construction pool updated.`,
+        text: `Recorded client deposit of ${NGN(num)}. Base project pool, 10% Contractor Fee, and 2.5% AsaMaria Service Charge updated.`,
       });
       await loadProjects();
     } catch (err) {
@@ -128,13 +146,13 @@ export default function AsaMariaActiveConstructionPage() {
         <div className="max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
             <p className="text-xs font-bold uppercase tracking-[0.2em] text-amber-400">
-              AsaMaria Construction Treasury • 12.5% Platform Fee Split
+              AsaMaria Construction Treasury • {feePct}% Markup Split (10% Partner / 2.5% Platform)
             </p>
             <h1 className="text-2xl md:text-3xl font-bold tracking-tight mt-1">
               Active Site Construction Payouts & Escrow Split
             </h1>
             <p className="text-stone-400 text-sm mt-1">
-              Every client deposit is automatically partitioned: 87.5% to Construction Site & 12.5% to AsaMaria
+              Every client deposit is partitioned on base project value (Deposited ÷ {divisor}): Base Site Pool · 10% Contractor Fee · 2.5% AsaMaria Service Charge
             </p>
           </div>
 
@@ -254,7 +272,7 @@ export default function AsaMariaActiveConstructionPage() {
                 <div className="mt-3 pt-2 border-t border-stone-100 text-xs text-stone-600 space-y-1">
                   <p>Base Site Cost: {NGN(activeProject.baseProjectCost)}</p>
                   <p>
-                    AsaMaria 12.5% Fee:{' '}
+                    Service Charge ({feePct}%):{' '}
                     {NGN(activeProject.grandTotalWithFee - activeProject.baseProjectCost)}
                   </p>
                 </div>
@@ -282,19 +300,26 @@ export default function AsaMariaActiveConstructionPage() {
 
               <div className="bg-stone-900 text-white border border-stone-800 rounded-2xl p-5 shadow-xs">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
-                  3. AsaMaria 12.5% Revenue Earned
+                  3. Total Service Charge ({feePct}% of Base)
                 </span>
                 <p className="text-2xl font-extrabold text-amber-300 mt-2">
-                  {NGN(asamariaTotalEarnedFee)}
+                  {NGN(totalServiceChargeEarned)}
                 </p>
-                <p className="text-xs text-stone-400 mt-3 pt-2 border-t border-stone-800">
-                  Automatically deducted from client deposits
-                </p>
+                <div className="mt-3 pt-2 border-t border-stone-800 text-xs text-stone-300 space-y-1">
+                  <p className="flex justify-between">
+                    <span className="text-stone-400">Contractor Fee (10%):</span>
+                    <span className="font-bold text-white">{NGN(contractorFeeShare)}</span>
+                  </p>
+                  <p className="flex justify-between">
+                    <span className="text-stone-400">AsaMaria Cut (2.5%):</span>
+                    <span className="font-bold text-emerald-400">{NGN(asamariaPlatformShare)}</span>
+                  </p>
+                </div>
               </div>
 
               <div className="bg-emerald-50/80 border border-emerald-300 rounded-2xl p-5 shadow-xs">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-900">
-                  4. Net Site Construction Pool
+                  4. Net Site Construction Pool (Base Funded)
                 </span>
                 <p className="text-2xl font-extrabold text-emerald-950 mt-2">
                   {NGN(constructionNetPoolEarned)}
@@ -314,11 +339,10 @@ export default function AsaMariaActiveConstructionPage() {
             <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="bg-white border border-stone-200 rounded-2xl p-6 shadow-xs">
                 <h3 className="text-base font-extrabold text-stone-900">
-                  Log Incoming Client Deposit (Auto-Splits 12.5% Fee)
+                  Log Incoming Client Deposit (Auto-Splits {feePct}% Markup)
                 </h3>
                 <p className="text-xs text-stone-500 mt-1">
-                  When the client pays their next construction tranche, record it here to update both
-                  AsaMaria&apos;s 12.5% commission and the contractor&apos;s available site funds.
+                  When the client pays their next construction tranche, record it here to partition Base Site Pool, 10% Contractor Fee, and 2.5% AsaMaria Service Charge.
                 </p>
 
                 <form onSubmit={handleRecordClientDeposit} className="mt-4 space-y-4">
@@ -330,7 +354,7 @@ export default function AsaMariaActiveConstructionPage() {
                       type="number"
                       min="1000"
                       required
-                      placeholder="e.g., 11250000"
+                      placeholder="e.g., 675000000"
                       value={depositAmount}
                       onChange={(e) => setDepositAmount(e.target.value)}
                       className="w-full border border-stone-300 rounded-lg px-4 py-2.5 text-sm font-semibold"
@@ -340,16 +364,16 @@ export default function AsaMariaActiveConstructionPage() {
                   {Number(depositAmount) > 0 && (
                     <div className="bg-[#FAF8F5] border border-stone-200 rounded-lg p-3 text-xs space-y-1">
                       <p className="flex justify-between">
-                        <span className="text-stone-600">AsaMaria 12.5% Fee Share:</span>
-                        <span className="font-bold text-amber-800">
-                          {NGN((Number(depositAmount) / 1.125) * 0.125)}
-                        </span>
+                        <span className="text-stone-600">Construction Partner Fee (10% of Base):</span>
+                        <span className="font-bold text-stone-900">{NGN(previewContractor)}</span>
                       </p>
                       <p className="flex justify-between">
-                        <span className="text-stone-600">Net Construction Site Credit (87.5%):</span>
-                        <span className="font-bold text-emerald-800">
-                          {NGN(Number(depositAmount) - (Number(depositAmount) / 1.125) * 0.125)}
-                        </span>
+                        <span className="text-stone-600">AsaMaria Service Charge (2.5% of Base):</span>
+                        <span className="font-bold text-amber-800">{NGN(previewAsamaria)}</span>
+                      </p>
+                      <p className="flex justify-between pt-1 border-t border-stone-200">
+                        <span className="text-stone-600">Net Construction Site Credit (Base):</span>
+                        <span className="font-bold text-emerald-800">{NGN(previewBase)}</span>
                       </p>
                     </div>
                   )}
@@ -358,7 +382,7 @@ export default function AsaMariaActiveConstructionPage() {
                     type="submit"
                     className="w-full bg-stone-900 hover:bg-stone-800 text-white font-bold text-sm py-3 rounded-lg transition cursor-pointer"
                   >
-                    + Record Client Deposit & Apply 12.5% Split
+                    + Record Client Deposit & Apply {feePct}% Split
                   </button>
                 </form>
               </div>
@@ -386,7 +410,7 @@ export default function AsaMariaActiveConstructionPage() {
                       {remainingUnpaidConstructionPool > 0 && (
                         <button
                           type="button"
-                          onClick={() => setWireAmount(String(Math.floor(remainingUnpaidConstructionPool)))}
+                          onClick={() => setWireAmount(String(Math.round(remainingUnpaidConstructionPool)))}
                           className="text-xs font-bold text-amber-700 hover:underline cursor-pointer"
                         >
                           Max ({NGN(remainingUnpaidConstructionPool)})

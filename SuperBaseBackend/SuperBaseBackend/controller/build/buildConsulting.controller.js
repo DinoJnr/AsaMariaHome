@@ -1,7 +1,9 @@
+import crypto from 'crypto';
+import { getPartnerBalances, syncConstructionPartnerWallet, withPartnerLock } from '../../services/constructionBalance.js';
 import BuildProject from '../../models/build/BuildProject.model.js';
 import User from '../../models/auth/User.model.js';
 import { ConstructionPartner } from '../../models/construction/ConstructionPartner.model.js';
-import { FinancePayoutRequest, PartnerFinanceWallet } from '../../models/finance/FinanceLedger.model.js';
+import { FinancePayoutRequest } from '../../models/finance/FinanceLedger.model.js';
 
 const generateTicketId = () =>
   `AM-PRJ-${Math.floor(100 + Math.random() * 900)}-${Date.now().toString().slice(-3)}`;
@@ -147,7 +149,6 @@ export const fundProjectEscrow = async (req, res) => {
     const txId = `TX-${Date.now().toString().slice(-6)}`;
     const receiptRef = `REC-AM-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
-    // Atomic debit: fails immediately if balance is insufficient or spent concurrently
     const updatedUser = await User.findOneAndUpdate(
       { _id: userId, walletBalance: { $gte: amount } },
       {
@@ -178,6 +179,8 @@ export const fundProjectEscrow = async (req, res) => {
       });
     }
 
+    const activePartner = project.assignedPartner || project.quotingPartner;
+
     const updateOps = {
       $inc: { fundedAmount: amount },
       $push: {
@@ -196,8 +199,15 @@ export const fundProjectEscrow = async (req, res) => {
       },
     };
 
+    if (!project.assignedPartner && project.quotingPartner) {
+      updateOps.$set = {
+        assignedPartner: project.quotingPartner._id || project.quotingPartner,
+      };
+    }
+
     if (project.status === 'Accepted') {
       updateOps.$set = {
+        ...(updateOps.$set || {}),
         status: 'Under Construction',
         currentPhase: 'Phase 1: Foundation & Substructure',
       };
@@ -206,6 +216,10 @@ export const fundProjectEscrow = async (req, res) => {
     const updatedProject = await BuildProject.findByIdAndUpdate(project._id, updateOps, { new: true })
       .populate('assignedPartner', PARTNER_SELECT)
       .populate('quotingPartner', PARTNER_SELECT);
+
+    if (activePartner?._id) {
+      await syncConstructionPartnerWallet(activePartner._id);
+    }
 
     return res.status(200).json({
       success: true,
@@ -216,6 +230,7 @@ export const fundProjectEscrow = async (req, res) => {
     return res.status(500).json({ success: false, message: error.message });
   }
 };
+
 /* -------------------------------------------------------------------------- */
 /*  ADMIN ENDPOINTS                                                           */
 /* -------------------------------------------------------------------------- */
@@ -238,7 +253,6 @@ export const getAllAdminBuildProjects = async (req, res) => {
   }
 };
 
-// Intake -> Route Request to Consulting Partner
 export const routeRequestToQuotingPartner = async (req, res) => {
   try {
     const { partnerId } = req.body;
@@ -262,7 +276,6 @@ export const routeRequestToQuotingPartner = async (req, res) => {
   }
 };
 
-// Admin Quotation Pipeline -> Dispatch Partner-Generated 3-Tier Quote to Client
 export const publishThreeTierQuote = async (req, res) => {
   try {
     const { tiers, serviceChargePercent } = req.body;
@@ -298,7 +311,6 @@ export const publishThreeTierQuote = async (req, res) => {
   }
 };
 
-// Admin Dispatch -> Assign Constructing Partner
 export const dispatchConstructingPartner = async (req, res) => {
   try {
     const { partnerId, adminNote, priority, mobilizationDate } = req.body;
@@ -330,11 +342,10 @@ export const dispatchConstructingPartner = async (req, res) => {
 /*  CONSULTING PARTNER PORTAL ENDPOINTS                                       */
 /* -------------------------------------------------------------------------- */
 
-// GET /build-consulting/partner/my-workspace
 export const getPartnerWorkspaceProjects = async (req, res) => {
   try {
     const partnerId = req.user?._id || req.user?.id;
-    const [partner, projects, pendingPayouts] = await Promise.all([
+    const [partner, projects, pendingPayouts, balances] = await Promise.all([
       ConstructionPartner.findById(partnerId).select(
         `${PARTNER_SELECT} bankName accountName accountNumber sortCode`
       ),
@@ -349,18 +360,18 @@ export const getPartnerWorkspaceProjects = async (req, res) => {
         streamId: 'construction-fee',
         stage: { $in: ['INITIATED', 'IN_PROGRESS'] },
       }).lean(),
+      getPartnerBalances(partnerId),
     ]);
 
     return res.status(200).json({
       success: true,
-      data: { partner, projects, pendingPayouts },
+      data: { partner, projects, pendingPayouts, balances },
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
 };
 
-// POST /build-consulting/partner/projects/:id/submit-quote
 export const submitPartnerThreeTierQuote = async (req, res) => {
   try {
     const partnerId = req.user?._id || req.user?.id;
@@ -404,7 +415,6 @@ export const submitPartnerThreeTierQuote = async (req, res) => {
   }
 };
 
-// PATCH /build-consulting/partner/projects/:id/award-decision
 export const respondToAwardedProject = async (req, res) => {
   try {
     const partnerId = req.user?._id || req.user?.id;
@@ -438,7 +448,6 @@ export const respondToAwardedProject = async (req, res) => {
   }
 };
 
-// POST /build-consulting/partner/projects/:id/site-update
 export const postPartnerSiteUpdate = async (req, res) => {
   try {
     const partnerId = req.user?._id || req.user?.id;
@@ -482,14 +491,13 @@ export const postPartnerSiteUpdate = async (req, res) => {
   }
 };
 
-// POST /build-consulting/partner/projects/:id/settle-tranche
-export const requestPartnerTrancheSettlement = async (req, res) => {
+const requestTranche = async (req, res) => {
   try {
     const partnerId = req.user?._id || req.user?.id;
     const [project, partner] = await Promise.all([
       BuildProject.findOne({
         _id: req.params.id,
-        assignedPartner: partnerId,
+        $or: [{ assignedPartner: partnerId }, { quotingPartner: partnerId }],
       })
         .populate('quotingPartner', PARTNER_SELECT)
         .populate('assignedPartner', PARTNER_SELECT),
@@ -507,48 +515,18 @@ export const requestPartnerTrancheSettlement = async (req, res) => {
       });
     }
 
-    // Prevent duplicate active payout requests for the same project
-    const existingPending = await FinancePayoutRequest.findOne({
-      projectId: project._id,
-      beneficiaryId: partnerId,
-      streamId: 'construction-fee',
-      stage: { $in: ['INITIATED', 'IN_PROGRESS'] },
-    });
-
-    if (existingPending) {
-      return res.status(400).json({
-        success: false,
-        message: `A payout request (${existingPending.requestId}) for this project is already awaiting Finance authorization.`,
-      });
-    }
-
-    const totalEntitledPartnerFee = (Number(project.fundedAmount) || 0) * 0.1;
-    const alreadySettled = Number(project.settledPartnerAmount) || 0;
-    const payableNow = Math.max(0, totalEntitledPartnerFee - alreadySettled);
+    const balances = await getPartnerBalances(partnerId);
+    const row = balances.projects.find((r) => r.projectId === String(project._id));
+    const payableNow = row?.availableToInitiate || 0;
 
     if (payableNow <= 0) {
       return res.status(400).json({
         success: false,
-        message: 'No unsettled 10% partner tranche fee available for payout.',
+        message: 'No newly available 10% partner tranche fee to initiate for this project.',
       });
     }
 
-    // Ensure PartnerFinanceWallet is synced
-    await PartnerFinanceWallet.findOneAndUpdate(
-      { partnerId: partner._id },
-      {
-        $setOnInsert: { partnerModel: 'ConstructionPartner' },
-        $set: {
-          bankName: partner.bankName,
-          accountNumber: partner.accountNumber,
-          accountName: partner.accountName || partner.companyName,
-          availableBalance: payableNow,
-        },
-      },
-      { upsert: true }
-    );
-
-    const requestId = `CNST-WD-${Math.floor(1000 + Math.random() * 9000)}`;
+    const requestId = `CNST-WD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
     const payoutRequest = await FinancePayoutRequest.create({
       requestId,
@@ -572,6 +550,8 @@ export const requestPartnerTrancheSettlement = async (req, res) => {
       notes: `Partner tranche payout initiated for ${project.ticketId} (${partner.accountName || partner.companyName} - ${partner.bankName} ${partner.accountNumber})`,
     });
 
+    await syncConstructionPartnerWallet(partner._id, partner);
+
     return res.status(201).json({
       success: true,
       message: 'Payout request routed to Finance Portal for authorization.',
@@ -582,3 +562,6 @@ export const requestPartnerTrancheSettlement = async (req, res) => {
     return res.status(500).json({ success: false, message: error.message });
   }
 };
+
+export const requestPartnerTrancheSettlement = (req, res) =>
+  withPartnerLock(req.user?._id || req.user?.id, () => requestTranche(req, res));

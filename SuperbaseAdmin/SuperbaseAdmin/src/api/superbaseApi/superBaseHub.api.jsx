@@ -24,3 +24,7 @@ export const toggleSuperbasePartnerStatusApi = (category, id, status) =>
 
 export const updateSuperbasePartnerProfileApi = (category, id, payload) =>
   axiosInstance.patch(`/superbase/partners/${encodeURIComponent(category)}/${id}/profile`, payload);
+
+// 4. Live Unified Financial & Platform Transactions
+export const getSuperbaseLiveTransactionsApi = () =>
+  axiosInstance.get('/superbase/transactions');

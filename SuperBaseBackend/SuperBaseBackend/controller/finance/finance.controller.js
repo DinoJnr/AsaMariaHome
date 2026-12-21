@@ -14,6 +14,7 @@ import {
   OutwardTransaction,
 } from '../../models/finance/FinanceLedger.model.js';
 import crypto from 'crypto';
+import { getPartnerBalances, syncConstructionPartnerWallet, withPartnerLock } from '../../services/constructionBalance.js';
 
 const STREAM_METADATA = {
   'agent-fee': { title: 'Agent Fee', path: '/financials/agent-fee', model: 'Agent' },
@@ -25,6 +26,7 @@ const STREAM_METADATA = {
 
 const escapeRegex = (str = '') => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const shortRef = () => crypto.randomUUID().split('-')[0].toUpperCase();
+
 // Helper: Sync any pending Agent withdrawal transactions into FinancePayoutRequest
 async function syncPendingAgentWithdrawals() {
   const agentsWithPending = await Agent.find({
@@ -106,9 +108,12 @@ async function syncPendingLegalWithdrawals() {
 
 // Helper: Ensure a PartnerFinanceWallet exists for LegalCounsel, Workforce, or ConstructionPartner
 async function getOrCreatePartnerWallet(partnerModel, partnerDoc) {
+  if (partnerModel === 'ConstructionPartner') {
+    return (await syncConstructionPartnerWallet(partnerDoc._id, partnerDoc)).wallet;
+  }
+
   let wallet = await PartnerFinanceWallet.findOne({ partnerId: partnerDoc._id });
   if (!wallet) {
-    // Seed initial earned balance from completed activities/projects if any exist
     let seededAvailable = 0;
     if (partnerModel === 'LegalCounsel') {
       const paidLegalActs = await Activity.find({
@@ -116,14 +121,6 @@ async function getOrCreatePartnerWallet(partnerModel, partnerDoc) {
         legalFeeStatus: 'Paid',
       });
       seededAvailable = paidLegalActs.reduce((sum, a) => sum + (a.legalFee || 0), 0);
-    } else if (partnerModel === 'ConstructionPartner') {
-      const activeProjects = await BuildProject.find({
-        $or: [{ assignedPartner: partnerDoc._id }, { quotingPartner: partnerDoc._id }],
-      });
-      seededAvailable = activeProjects.reduce(
-        (sum, p) => sum + Math.max(0, (p.fundedAmount || 0) * 0.1 - (p.settledPartnerAmount || 0)),
-        0
-      );
     }
 
     wallet = await PartnerFinanceWallet.create({
@@ -326,7 +323,6 @@ export const getLegalFeeLedger = async (req, res, next) => {
       const wallet = await getOrCreatePartnerWallet('LegalCounsel', c);
       const idStr = c._id.toString();
 
-      // Calculate live directive earnings & withdrawals
       const counselDirectives = allDirectives.filter((d) => d.counsel?.toString() === idStr);
       const totalEarned = counselDirectives.reduce((sum, d) => {
         const amt = d.feeOffer?.type === 'FLAT' ? d.feeOffer.flatAmount : d.feeOffer?.firmAmount;
@@ -441,36 +437,15 @@ export const getFieldWorkforceLedger = async (req, res, next) => {
 // ============================================================================
 export const getConstructionFeeLedger = async (req, res, next) => {
   try {
-    const [partners, requests, allProjects] = await Promise.all([
+    const [partners, requests] = await Promise.all([
       ConstructionPartner.find({}).select('-password').sort({ createdAt: -1 }),
       FinancePayoutRequest.find({ streamId: 'construction-fee' }).sort({ createdAt: -1 }),
-      BuildProject.find({
-        $or: [{ assignedPartner: { $ne: null } }, { quotingPartner: { $ne: null } }],
-      }).lean(),
     ]);
 
     const constructionProfiles = {};
     for (const p of partners) {
-      const wallet = await getOrCreatePartnerWallet('ConstructionPartner', p);
+      const { wallet, balances } = await syncConstructionPartnerWallet(p._id, p);
       const idStr = p._id.toString();
-
-      // Compute live 10% fee balances from BuildProject escrow deposits
-      const partnerProjects = allProjects.filter(
-        (proj) => proj.assignedPartner?.toString() === idStr
-      );
-      const totalEarned = partnerProjects.reduce(
-        (sum, proj) => sum + (Number(proj.fundedAmount) || 0) * 0.1,
-        0
-      );
-      const totalSettled = partnerProjects.reduce(
-        (sum, proj) => sum + (Number(proj.settledPartnerAmount) || 0),
-        0
-      );
-      const liveAvailable =
-        partnerProjects.length > 0
-          ? Math.max(0, totalEarned - totalSettled)
-          : wallet.availableBalance;
-      const livePaid = partnerProjects.length > 0 ? totalSettled : wallet.totalPaidOut;
 
       constructionProfiles[idStr] = {
         id: idStr,
@@ -483,8 +458,10 @@ export const getConstructionFeeLedger = async (req, res, next) => {
         bankName: p.bankName || wallet.bankName || 'Not Configured',
         accountNumber: p.accountNumber || wallet.accountNumber || 'N/A',
         accountName: p.accountName || wallet.accountName || p.companyName,
-        totalPaidToContractor: livePaid,
-        totalAvailableBalance: liveAvailable,
+        totalPaidToContractor: wallet.totalPaidOut,
+        totalAvailableBalance: balances.availableToInitiate,
+        totalAwaitingApproval: balances.awaiting,
+        totalUnpaidBalance: balances.unpaid,
       };
     }
 
@@ -510,11 +487,9 @@ export const getConstructionFeeLedger = async (req, res, next) => {
     next(error);
   }
 };
+
 // ============================================================================
-// 6. ACTIVE SITE CONSTRUCTION PAYOUTS (87.5% SITE / 12.5% FEE SPLIT)
-// ============================================================================
-// ============================================================================
-// 6. ACTIVE SITE CONSTRUCTION PAYOUTS (10% CONTRACTOR / 2.5% PLATFORM = 12.5% SPLIT)
+// 6. ACTIVE SITE CONSTRUCTION PAYOUTS (BASE COST + 12.5% MARKUP: 10% PARTNER / 2.5% PLATFORM)
 // ============================================================================
 export const getActiveConstructionProjects = async (req, res, next) => {
   try {
@@ -533,11 +508,11 @@ export const getActiveConstructionProjects = async (req, res, next) => {
       const grandTotalWithFee = Math.round(baseCost * (1 + feePct / 100));
 
       const totalDeposited = Number(p.fundedAmount) || 0;
-      const totalServiceCharge = Math.round(totalDeposited * (feePct / 100));
-      const contractorFeeShare = Math.round(totalDeposited * 0.10);
-      const asamariaFeeShare = Math.round(totalDeposited * 0.025);
-      const netSitePool = Math.max(0, totalDeposited - totalServiceCharge);
-      const paidOut = Number(p.settledPartnerAmount) || 0;
+      const netSitePool = Math.round(totalDeposited / (1 + feePct / 100));
+      const totalServiceCharge = Math.max(0, totalDeposited - netSitePool);
+      const contractorFeeShare = Math.round(netSitePool * 0.10);
+      const asamariaFeeShare = Math.max(0, totalServiceCharge - contractorFeeShare);
+      const paidOut = Number(p.sitePaidAmount) || 0;
       const remainingUnpaidPool = Math.max(0, netSitePool - paidOut);
 
       return {
@@ -618,6 +593,11 @@ export const recordConstructionClientDeposit = async (req, res, next) => {
 
     const project = await BuildProject.findByIdAndUpdate(existing._id, updateOps, { new: true });
 
+    const partnerId = project.assignedPartner || project.quotingPartner;
+    if (partnerId) {
+      await syncConstructionPartnerWallet(partnerId);
+    }
+
     return res.status(200).json({
       success: true,
       message: 'Client deposit recorded.',
@@ -649,9 +629,9 @@ export const executeConstructionSiteWire = async (req, res, next) => {
     }
 
     const funded = Number(existingProject.fundedAmount) || 0;
-    const alreadySettled = Number(existingProject.settledPartnerAmount) || 0;
+    const alreadySettled = Number(existingProject.sitePaidAmount) || 0;
     const feePct = Number(existingProject.serviceChargePercent) || 12.5;
-    const maxPayableSiteTotal = Math.round(funded * (1 - feePct / 100) * 100) / 100;
+    const maxPayableSiteTotal = Math.round((funded / (1 + feePct / 100)) * 100) / 100;
     const netAvailable = Math.max(0, Math.round((maxPayableSiteTotal - alreadySettled) * 100) / 100);
 
     if (amount > netAvailable + 1) {
@@ -661,16 +641,15 @@ export const executeConstructionSiteWire = async (req, res, next) => {
       });
     }
 
-    // Atomic conditional update: only succeeds if settledPartnerAmount hasn't changed concurrently
     const project = await BuildProject.findOneAndUpdate(
       {
         _id: existingProject._id,
         $or: [
-          { settledPartnerAmount: alreadySettled },
-          ...(alreadySettled === 0 ? [{ settledPartnerAmount: { $exists: false } }] : []),
+          { sitePaidAmount: alreadySettled },
+          ...(alreadySettled === 0 ? [{ sitePaidAmount: { $exists: false } }] : []),
         ],
       },
-      { $inc: { settledPartnerAmount: amount } },
+      { $inc: { sitePaidAmount: amount } },
       { returnDocument: 'after' }
     ).populate('assignedPartner');
 
@@ -699,12 +678,13 @@ export const executeConstructionSiteWire = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       message: 'Construction site wire executed and recorded.',
-      settledPartnerAmount: project.settledPartnerAmount,
+      sitePaidAmount: project.sitePaidAmount,
     });
   } catch (error) {
     next(error);
   }
 };
+
 // ============================================================================
 // 7. CAUTION FEE REFUNDS & VIRTUAL ACCOUNT ESCROW LEDGER
 // ============================================================================
@@ -782,7 +762,7 @@ export const getCautionRefundLedger = async (req, res, next) => {
 // ============================================================================
 // 8. UNIFIED PAYOUT CREATION & 3-STAGE WORKFLOW EXECUTION
 // ============================================================================
-export const createPayoutRequest = async (req, res, next) => {
+const createPayout = async (req, res, next) => {
   try {
     const {
       streamId,
@@ -858,9 +838,12 @@ export const createPayoutRequest = async (req, res, next) => {
     } else if (streamId === 'construction-fee') {
       const partner = await ConstructionPartner.findById(beneficiaryId);
       if (!partner) return res.status(404).json({ success: false, message: 'Construction partner not found.' });
-      const wallet = await getOrCreatePartnerWallet('ConstructionPartner', partner);
-      if (amount > (wallet.availableBalance || 0)) {
-        return res.status(400).json({ success: false, message: 'Requested amount exceeds contractor wallet balance.' });
+      const { wallet, balances } = await syncConstructionPartnerWallet(partner._id, partner);
+      if (amount > balances.availableToInitiate) {
+        return res.status(400).json({
+          success: false,
+          message: `Only ₦${balances.availableToInitiate.toLocaleString()} is available to initiate (₦${balances.awaiting.toLocaleString()} already awaiting approval).`,
+        });
       }
       resolvedName = partner.companyName;
       resolvedEmail = partner.email;
@@ -927,6 +910,11 @@ export const createPayoutRequest = async (req, res, next) => {
   }
 };
 
+export const createPayoutRequest = (req, res, next) =>
+  req.body?.streamId === 'construction-fee'
+    ? withPartnerLock(req.body.beneficiaryId, () => createPayout(req, res, next))
+    : createPayout(req, res, next);
+
 export const updatePayoutRequestStage = async (req, res, next) => {
   try {
     const { requestId } = req.params;
@@ -953,7 +941,6 @@ export const updatePayoutRequestStage = async (req, res, next) => {
 
     const actorIdentifier = req.user?.email || req.user?._id?.toString() || 'Finance Admin';
 
-    // Separation of duties: creator cannot self-approve PAID unless SUPER_ADMIN
     if (
       stage === 'PAID' &&
       payout.createdBy &&
@@ -1002,7 +989,16 @@ export const updatePayoutRequestStage = async (req, res, next) => {
     }
 
     if (stage === 'PAID') {
-      // Atomically claim PAID transition so double-clicks cannot double-debit
+      if (payout.streamId === 'construction-fee') {
+        const { unpaid } = await getPartnerBalances(payout.beneficiaryId);
+        if (payout.payableAmount > unpaid) {
+          return res.status(400).json({
+            success: false,
+            message: `Payout exceeds the partner's unpaid balance of ₦${unpaid.toLocaleString()}.`,
+          });
+        }
+      }
+
       const claimedPayout = await FinancePayoutRequest.findOneAndUpdate(
         { _id: payout._id, stage: { $nin: ['PAID', 'REJECTED'] } },
         { $set: { stage: 'PAID', paidAt: new Date(), processedBy: actorIdentifier } },
@@ -1066,7 +1062,14 @@ export const updatePayoutRequestStage = async (req, res, next) => {
             }
           );
         }
-      } else if (['legal-fee', 'fieldwork-force', 'construction-fee'].includes(payout.streamId)) {
+      } else if (payout.streamId === 'construction-fee') {
+        if (payout.projectId) {
+          await BuildProject.findByIdAndUpdate(payout.projectId, {
+            $inc: { settledPartnerAmount: payout.payableAmount },
+          });
+        }
+        await syncConstructionPartnerWallet(payout.beneficiaryId);
+      } else if (['legal-fee', 'fieldwork-force'].includes(payout.streamId)) {
         const wallet = await PartnerFinanceWallet.findOneAndUpdate(
           { partnerId: payout.beneficiaryId, availableBalance: { $gte: payout.payableAmount } },
           {
@@ -1142,7 +1145,6 @@ export const updatePayoutRequestStage = async (req, res, next) => {
       });
     }
 
-    // Standard non-terminal transition (e.g. INITIATED -> IN_PROGRESS)
     payout.stage = stage;
     payout.processedBy = actorIdentifier;
     await payout.save();
@@ -1156,6 +1158,7 @@ export const updatePayoutRequestStage = async (req, res, next) => {
     next(error);
   }
 };
+
 // ============================================================================
 // 9. PROPERTY RENTALS & CAUTION DEDUCTION LEDGER (PropertyLedgerManager.jsx)
 // ============================================================================
@@ -1170,7 +1173,6 @@ export const getPropertyCautionLedgers = async (req, res, next) => {
       Workforce.find({}).select('name serviceCategory email'),
     ]);
 
-    // Group active/escrow rental activities by property
     const propertyMap = {};
     rentalActivities.forEach((act) => {
       if (!act.property || !act.user) return;
@@ -1199,7 +1201,6 @@ export const getPropertyCautionLedgers = async (req, res, next) => {
       });
     });
 
-    // Build distinct service provider lookup keyed by unique Gmail
     const providers = {};
     for (const w of workers) {
       const wallet = await getOrCreatePartnerWallet('Workforce', w);
@@ -1246,7 +1247,7 @@ export const executePropertyCautionDeduction = async (req, res, next) => {
   try {
     const {
       propertyId,
-      deductionMode, // 'SHARED' or 'SINGLE'
+      deductionMode,
       targetActivityId,
       billAmount,
       serviceDescription,
@@ -1263,7 +1264,6 @@ export const executePropertyCautionDeduction = async (req, res, next) => {
 
     const cleanEmail = targetGmail.trim().toLowerCase();
 
-    // Locate distinct provider by Gmail across Workforce, Agent, LegalCounsel
     let providerType = 'Workforce';
     let providerDoc = await Workforce.findOne({ email: cleanEmail });
     if (!providerDoc) {
@@ -1282,7 +1282,6 @@ export const executePropertyCautionDeduction = async (req, res, next) => {
       });
     }
 
-    // Dual 2.5% calculation (total 5% platform fee)
     const clientFee = Math.round(grossBill * 0.025 * 100) / 100;
     const providerFee = Math.round(grossBill * 0.025 * 100) / 100;
     const totalTenantDebit = grossBill + clientFee;
@@ -1321,7 +1320,6 @@ export const executePropertyCautionDeduction = async (req, res, next) => {
       });
     }
 
-    // Credit Provider Wallet (-2.5%)
     if (providerType === 'Agent') {
       providerDoc.availableBalance = (providerDoc.availableBalance || 0) + netProviderCredit;
       providerDoc.transactions.push({
@@ -1385,7 +1383,7 @@ export const getOutwardTransactionHistory = async (req, res, next) => {
       if (endDate) query.createdAt.$lte = new Date(`${endDate}T23:59:59.999Z`);
     }
 
-   if (search) {
+    if (search) {
       const safeSearch = escapeRegex(search);
       query.$or = [
         { txnId: { $regex: safeSearch, $options: 'i' } },

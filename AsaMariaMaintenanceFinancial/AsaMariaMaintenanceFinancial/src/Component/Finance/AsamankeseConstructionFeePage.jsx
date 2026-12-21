@@ -189,10 +189,10 @@ export default function AsamankeseConstructionFeePage() {
         <section className="grid grid-cols-1 md:grid-cols-3 gap-5">
           <div className="bg-white border border-stone-200 rounded-xl p-5 shadow-xs">
             <p className="text-xs uppercase tracking-wider text-stone-500 font-semibold">
-              Total Construction Escrow Available
+              Total Available To Initiate
             </p>
             <p className="text-2xl font-extrabold text-stone-900 mt-2">{NGN(totalAllAvailable)}</p>
-            <p className="text-xs text-stone-500 mt-1">Cleared contractor milestone balances</p>
+            <p className="text-xs text-stone-500 mt-1">Funded partner fees not yet requested</p>
           </div>
 
           <div className="bg-white border border-emerald-200 rounded-xl p-5 shadow-xs">
@@ -208,7 +208,7 @@ export default function AsamankeseConstructionFeePage() {
               Active Construction Payouts
             </p>
             <p className="text-2xl font-extrabold text-amber-900 mt-2">
-              {requests.filter((r) => r.stage !== 'PAID').length} Pending
+              {requests.filter((r) => r.stage !== 'PAID' && r.stage !== 'REJECTED').length} Pending
             </p>
             <p className="text-xs text-stone-500 mt-1">Initiated & In Progress stages</p>
           </div>
@@ -307,14 +307,15 @@ export default function AsamankeseConstructionFeePage() {
                 <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-5 flex flex-col justify-between">
                   <div>
                     <span className="text-xs font-bold uppercase tracking-wider text-amber-900">
-                      Total Available Balance
+                      Available To Initiate
                     </span>
                     <p className="text-3xl font-extrabold text-amber-950 mt-3">
                       {NGN(activeContractor.totalAvailableBalance)}
                     </p>
                   </div>
                   <p className="text-xs text-amber-800 mt-4">
-                    Approved project milestone funds ready for withdrawal
+                    Awaiting approval: {NGN(activeContractor.totalAwaitingApproval)} · Unpaid balance:{' '}
+                    {NGN(activeContractor.totalUnpaidBalance)}
                   </p>
                 </div>
               </div>
@@ -408,6 +409,9 @@ export default function AsamankeseConstructionFeePage() {
                         </p>
                         <p className="text-amber-900 font-bold mt-0.5">
                           Avail: {NGN(contractor?.totalAvailableBalance || 0)}
+                        </p>
+                        <p className="text-sky-800 mt-0.5">
+                          Awaiting: {NGN(contractor?.totalAwaitingApproval || 0)}
                         </p>
                       </td>
 

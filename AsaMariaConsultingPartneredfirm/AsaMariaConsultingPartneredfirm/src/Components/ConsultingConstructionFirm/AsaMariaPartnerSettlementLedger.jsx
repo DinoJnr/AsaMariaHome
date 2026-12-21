@@ -18,6 +18,7 @@ import {
 export function AsaMariaPartnerSettlementLedger() {
   const [projects, setProjects] = useState([]);
   const [pendingPayouts, setPendingPayouts] = useState([]);
+  const [balances, setBalances] = useState(null);
   const [loading, setLoading] = useState(true);
   const [settlingId, setSettlingId] = useState(null);
 
@@ -25,8 +26,9 @@ export function AsaMariaPartnerSettlementLedger() {
     try {
       const res = await getPartnerWorkspaceProjectsApi();
       const all = res?.data?.projects || [];
-      setProjects(all.filter((p) => p.assignedPartner));
+      setProjects(all.filter((p) => p.assignedPartner || p.quotingPartner));
       setPendingPayouts(res?.data?.pendingPayouts || []);
+      setBalances(res?.data?.balances || null);
     } catch (err) {
       console.error(err);
     } finally {
@@ -67,10 +69,12 @@ export function AsaMariaPartnerSettlementLedger() {
     );
   }
 
-  const totalEarned = projects.reduce((acc, p) => acc + (Number(p.fundedAmount) || 0) * 0.1, 0);
-  const totalSettled = projects.reduce((acc, p) => acc + (Number(p.settledPartnerAmount) || 0), 0);
-  const totalPendingFinance = pendingPayouts.reduce((acc, r) => acc + (Number(r.payableAmount) || 0), 0);
-  const totalAvailable = Math.max(0, totalEarned - totalSettled - totalPendingFinance);
+  const rowFor = (p) => balances?.projects?.find((r) => r.projectId === String(p._id));
+
+  const totalEarned = balances?.earned || 0;
+  const totalSettled = balances?.paid || 0;
+  const totalPendingFinance = balances?.awaiting || 0;
+  const totalAvailable = balances?.availableToInitiate || 0;
 
   return (
     <div className="space-y-6 font-sans">
@@ -82,8 +86,8 @@ export function AsaMariaPartnerSettlementLedger() {
           </div>
           <h1 className="text-2xl font-bold text-white tracking-tight">Partner Settlement Ledger</h1>
           <p className="text-xs text-slate-300 mt-1">
-            Your 10% consulting & engineering share is calculated proportionally on{' '}
-            <span className="text-amber-400 font-semibold">actual client wallet escrow deposits</span>.
+            Your 10% consulting & engineering share is calculated on the{' '}
+            <span className="text-amber-400 font-semibold">base project value funded</span> (Client Deposit ÷ 1.125).
           </p>
         </div>
 
@@ -132,14 +136,13 @@ export function AsaMariaPartnerSettlementLedger() {
       </div>
 
       <div className="space-y-4">
-        {projects.map((p) => {
+        {projects.filter(rowFor).map((p) => {
           const funded = Number(p.fundedAmount) || 0;
-          const earned10 = funded * 0.1;
-          const settled = Number(p.settledPartnerAmount) || 0;
-          const pendingReq = pendingPayouts.find(
-            (req) => req.projectId?.toString() === p._id?.toString()
-          );
-          const payable = pendingReq ? 0 : Math.max(0, earned10 - settled);
+          const { earned: earned10, paid: settled, awaiting, availableToInitiate: payable } = rowFor(p);
+          const pendingIds = pendingPayouts
+            .filter((req) => String(req.projectId) === String(p._id))
+            .map((req) => req.requestId)
+            .join(', ');
 
           return (
             <div
@@ -153,13 +156,13 @@ export function AsaMariaPartnerSettlementLedger() {
                   <p className="text-xs text-slate-400">Client: {p.clientName}</p>
                 </div>
 
-                {pendingReq ? (
-                  <span className="px-3 py-1 rounded-full bg-sky-500/15 border border-sky-500/30 text-sky-400 text-xs font-mono font-bold flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5" /> Awaiting Finance ({pendingReq.requestId})
-                  </span>
-                ) : payable > 0 ? (
+                {payable > 0 ? (
                   <span className="px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-400 text-xs font-mono font-bold">
                     Ready For Payout
+                  </span>
+                ) : awaiting > 0 ? (
+                  <span className="px-3 py-1 rounded-full bg-sky-500/15 border border-sky-500/30 text-sky-400 text-xs font-mono font-bold flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5" /> Awaiting Finance {pendingIds && `(${pendingIds})`}
                   </span>
                 ) : funded > 0 ? (
                   <span className="px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-mono font-bold">
@@ -181,7 +184,7 @@ export function AsaMariaPartnerSettlementLedger() {
                 </div>
                 <div className="bg-amber-500/15 p-3 rounded-xl border border-amber-500/30">
                   <span className="text-amber-300 font-mono text-[10px] uppercase block">
-                    Your 10% Share
+                    Your 10% Share (of Base)
                   </span>
                   <p className="font-bold font-mono text-amber-400 text-sm">
                     {formatCurrency(earned10)}
@@ -195,19 +198,18 @@ export function AsaMariaPartnerSettlementLedger() {
                 </div>
                 <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
                   <span className="text-slate-400 font-mono text-[10px] uppercase block">
-                    {pendingReq ? 'Queued in Finance' : 'Payable Now'}
+                    Available To Initiate
                   </span>
-                  <p
-                    className={`font-bold font-mono text-sm ${
-                      pendingReq ? 'text-sky-400' : 'text-emerald-400'
-                    }`}
-                  >
-                    {formatCurrency(pendingReq ? pendingReq.payableAmount : payable)}
-                  </p>
+                  <p className="font-bold font-mono text-sm text-emerald-400">{formatCurrency(payable)}</p>
+                  {awaiting > 0 && (
+                    <p className="font-mono text-[10px] text-sky-400">
+                      Awaiting approval: {formatCurrency(awaiting)}
+                    </p>
+                  )}
                 </div>
               </div>
 
-              {payable > 0 && !pendingReq && (
+              {payable > 0 && (
                 <div className="flex justify-end pt-2 border-t border-slate-800">
                   <button
                     onClick={() => handleSettle(p._id)}
