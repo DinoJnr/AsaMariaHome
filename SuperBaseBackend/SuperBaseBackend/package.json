@@ -30,6 +30,7 @@
     "multer-storage-cloudinary": "^4.0.0",
     "nodemailer": "^10.0.10",
     "paystack-sdk": "^4.2.1",
+    "resend": "^6.51.2",
     "streamifier": "^0.1.1"
   }
 }

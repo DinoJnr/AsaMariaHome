@@ -1,4 +1,6 @@
+import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
 import User from '../../models/auth/User.model.js';
+import { FinancePayoutRequest } from '../../models/finance/FinanceLedger.model.js';
 
 // High-precision transaction ref generator
 const generateTxRef = () => `TXN-${Date.now()}-${Math.floor(100000 + Math.random() * 900000)}`;
@@ -14,7 +16,7 @@ export const getWalletOverview = async (req, res) => {
     }
 
     const user = await User.findById(userId).select(
-      'walletBalance cautionEscrows transactions bankAccounts'
+      'walletBalance pendingWithdrawal cautionEscrows transactions bankAccounts'
     );
 
     if (!user) {
@@ -47,6 +49,7 @@ export const getWalletOverview = async (req, res) => {
       success: true,
       data: {
         balance: user.walletBalance || 0,
+        pendingWithdrawal: user.pendingWithdrawal || 0,
         totalCautionFeeHeld,
         activeBookings: formattedBookings,
         bankAccounts: user.bankAccounts || [],
@@ -111,7 +114,7 @@ export const fundWallet = async (req, res) => {
   }
 };
 
-// @desc    Withdraw Funds
+// @desc    Request a withdrawal (held until Finance marks it PAID)
 // @route   POST /wallet/withdraw
 // @access  Private
 export const withdrawFunds = async (req, res) => {
@@ -119,46 +122,89 @@ export const withdrawFunds = async (req, res) => {
     const { amount, bankAccount } = req.body;
     const amountNum = Number(amount);
 
-    if (!amountNum || isNaN(amountNum) || amountNum <= 0) {
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
       return res.status(400).json({ success: false, message: 'Provide a valid withdrawal amount' });
     }
 
     const userId = req.user?._id || req.user?.id;
     const user = await User.findById(userId);
-
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
 
-    if ((user.walletBalance || 0) < amountNum) {
-      return res.status(400).json({ success: false, message: 'Insufficient wallet balance' });
+    const bank = user.bankAccounts?.find((b) => `${b.bankName} - ${b.accountNumber}` === bankAccount);
+    if (!bank) {
+      return res.status(400).json({ success: false, message: 'Link and select a bank account first.' });
     }
 
-    user.walletBalance -= amountNum;
+    try {
+      await verifyTransactionPin(User, userId, req.body?.pin);
+    } catch (error) {
+      return pinErrorResponse(res, error);
+    }
 
-    const bankTitle = bankAccount ? bankAccount.split('-')[0].trim() : 'Bank Account';
+    const txRef = generateTxRef();
 
-    user.transactions.push({
-      txRef: generateTxRef(),
-      title: `Withdrawal to ${bankTitle}`,
-      category: 'Bank Withdrawal',
-      amount: amountNum,
-      type: 'debit',
-      status: 'Completed'
-    });
+    // Hold the money in one step so two requests cannot use the same balance
+    const held = await User.findOneAndUpdate(
+      {
+        _id: userId,
+        $expr: { $gte: [{ $subtract: ['$walletBalance', { $ifNull: ['$pendingWithdrawal', 0] }] }, amountNum] },
+      },
+      {
+        $inc: { pendingWithdrawal: amountNum },
+        $push: {
+          transactions: {
+            txRef,
+            title: `Withdrawal Request (${bank.bankName})`,
+            category: 'Bank Withdrawal',
+            amount: amountNum,
+            type: 'debit',
+            status: 'Pending',
+          },
+        },
+      },
+      { new: true }
+    );
 
-    await user.save();
+    if (!held) {
+      return res.status(400).json({ success: false, message: 'Amount exceeds your available balance.' });
+    }
+
+    try {
+      await FinancePayoutRequest.create({
+        requestId: txRef,
+        streamId: 'user-wallet',
+        streamTitle: 'User Wallet Withdrawal',
+        beneficiaryModel: 'User',
+        beneficiaryId: user._id,
+        beneficiaryName: user.name,
+        beneficiaryEmail: user.email,
+        beneficiaryPhone: user.phone,
+        bankName: bank.bankName,
+        accountNumber: bank.accountNumber,
+        accountDetails: `${bank.bankName} ${bank.accountNumber} (${bank.accountName})`,
+        feeType: 'User Wallet Withdrawal',
+        requestedAmount: amountNum,
+        payableAmount: amountNum,
+      });
+    } catch (error) {
+      // Finance never received it, so release the hold
+      await User.updateOne(
+        { _id: userId },
+        { $inc: { pendingWithdrawal: -amountNum }, $pull: { transactions: { txRef } } }
+      );
+      throw error;
+    }
 
     return res.status(200).json({
       success: true,
-      message: 'Withdrawal processed successfully',
-      data: {
-        newBalance: user.walletBalance
-      }
+      message: 'Withdrawal request sent to Finance for approval.',
+      data: { newBalance: held.walletBalance, pendingWithdrawal: held.pendingWithdrawal },
     });
   } catch (error) {
     console.error('Withdraw Funds Error:', error);
-    return res.status(500).json({ success: false, message: error.message || 'Failed to process withdrawal.' });
+    return res.status(500).json({ success: false, message: 'Failed to submit withdrawal.' });
   }
 };
 

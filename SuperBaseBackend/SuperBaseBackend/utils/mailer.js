@@ -1,24 +1,29 @@
 import nodemailer from 'nodemailer';
 
 const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST || 'smtp.gmail.com',
-  port: Number(process.env.SMTP_PORT || 587),
-  secure: process.env.SMTP_SECURE === 'true', // false for TLS 587, true for SSL 465
+  host: '192.178.223.109', // direct IPv4 from your Test-NetConnection
+  port: 465,
+  secure: true,
   auth: {
     user: process.env.SMTP_USER,
     pass: process.env.SMTP_PASS,
   },
   tls: {
-    rejectUnauthorized: false, // Helps prevent self-signed certificate blocks in local Dev
+    servername: 'smtp.gmail.com', // required for Gmail's SSL certificate
+    rejectUnauthorized: false,
   },
+  connectionTimeout: 15000,
+  greetingTimeout: 15000,
+  socketTimeout: 20000,
 });
 
-export const sendMail = ({ to, toName, subject, text, attachments = [], replyTo }) =>
+export const sendMail = ({ to, toName, subject, text, html, attachments = [], replyTo }) =>
   transporter.sendMail({
     from: process.env.MAIL_FROM || `"AsaMaria Legal" <${process.env.SMTP_USER}>`,
     to: toName ? `"${toName.replace(/"/g, '')}" <${to}>` : to,
     replyTo,
     subject,
     text,
+    ...(html ? { html } : {}),
     attachments,
   });

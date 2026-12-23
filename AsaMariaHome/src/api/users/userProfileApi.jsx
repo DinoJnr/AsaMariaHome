@@ -51,9 +51,9 @@ export const updateProfileApi = async (profileData, avatarFile = null) => {
  * Update the user's 4-digit transaction PIN.
  * Backend route: PATCH /users/pin
  */
-export const updateTransactionPinApi = async (pin) => {
+export const updateTransactionPinApi = async (pin, currentPin) => {
   try {
-    const response = await axiosInstance.patch('/users/pin', { pin });
+    const response = await axiosInstance.patch('/users/pin', { pin, currentPin });
     return response.data;
   } catch (error) {
     throw error;

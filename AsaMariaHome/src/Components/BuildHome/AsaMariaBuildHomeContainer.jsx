@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { AsaMariaBuildHomeLanding } from './AsaMariaBuildHomeLanding';
 import { AsaMariaBuildHomeForm } from './AsaMariaBuildHomeForm';
 import { AsaMariaBuildHomeDashboard } from './AsaMariaBuildHomeDashboard';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal';
 import {
   createBuildRequestApi,
   getMyBuildProjectsApi,
@@ -53,6 +54,7 @@ export function AsaMariaBuildHomeContainer() {
 
   const [currentView, setCurrentView] = useState('landing');
   const [projectsList, setProjectsList] = useState([]);
+  const [pinRequest, setPinRequest] = useState(null);
   const [walletBalance, setWalletBalance] = useState(Number(user?.walletBalance) || 0);
   const [selectedProjectId, setSelectedProjectId] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -133,17 +135,22 @@ export function AsaMariaBuildHomeContainer() {
     }
   };
 
-  const handleFundEscrow = async (projectId, depositAmount) => {
+  const handleFundEscrow = (projectId, depositAmount) => {
+    setPinRequest({
+      title: 'Confirm project funding',
+      description: 'Enter your PIN to move this money from your wallet into escrow.',
+      details: [{ label: 'Amount', value: `₦${Number(depositAmount).toLocaleString()}` }],
+      onConfirm: (pin) => fundEscrow(projectId, depositAmount, pin),
+    });
+  };
+
+  const fundEscrow = async (projectId, depositAmount, pin) => {
     const mongoId = findMongoId(projectId);
-    try {
-      const res = await fundProjectEscrowApi(mongoId, depositAmount);
-      const updated = normalizeProject(res.data);
-      setProjectsList((prev) => prev.map((p) => (p.mongoId === mongoId ? updated : p)));
-      if (res?.walletBalance !== undefined) {
-        setWalletBalance(Number(res.walletBalance) || 0);
-      }
-    } catch (err) {
-      alert(err.response?.data?.message || 'Wallet escrow transfer failed.');
+    const res = await fundProjectEscrowApi(mongoId, depositAmount, pin);
+    const updated = normalizeProject(res.data);
+    setProjectsList((prev) => prev.map((p) => (p.mongoId === mongoId ? updated : p)));
+    if (res?.walletBalance !== undefined) {
+      setWalletBalance(Number(res.walletBalance) || 0);
     }
   };
 
@@ -178,6 +185,7 @@ export function AsaMariaBuildHomeContainer() {
           onFundEscrow={handleFundEscrow}
         />
       )}
+      <TransactionPinModal variant="dark" open={!!pinRequest} onClose={() => setPinRequest(null)} {...pinRequest} />
     </div>
   );
 }

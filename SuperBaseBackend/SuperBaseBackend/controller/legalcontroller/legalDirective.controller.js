@@ -156,9 +156,22 @@ export const completeDirective = async (req, res) => {
   if (!/^\S+@\S+\.\S+$/.test(recipientEmail || '') || !subject || !messageBody) {
     throw new HttpError(400, 'Recipient email, subject and message are required.');
   }
-  if (!d.attachments.length) throw new HttpError(400, 'Upload the finished document before sending.');
+  if (!d.attachments.length) {
+    throw new HttpError(400, 'Upload the finished document before sending.');
+  }
   if (d.kind === 'TITLE_SEARCH' && (!d.outcomeStatus || d.outcomeStatus === 'PENDING_SEARCH')) {
     throw new HttpError(400, 'Record the title search outcome before sending.');
+  }
+
+  const attachments = d.attachments
+    .map((a) => ({
+      filename: a.name,
+      path: a.path || a.url,
+    }))
+    .filter((a) => a.path);
+
+  if (!attachments.length) {
+    throw new HttpError(400, 'Uploaded document is missing a valid file path or URL.');
   }
 
   const counsel = await LegalCounsel.findById(req.user._id).select('email name');
@@ -169,11 +182,11 @@ export const completeDirective = async (req, res) => {
       subject,
       text: messageBody,
       replyTo: counsel?.email,
-      attachments: d.attachments.filter((a) => a.path).map((a) => ({ filename: a.name, path: a.path })),
+      attachments,
     });
   } catch (err) {
-    console.error('completion mail failed', err.message);
-    throw new HttpError(502, 'Mail failed to send. The job is still open.');
+    console.error('completion mail failed:', err);
+    throw new HttpError(502, `Mail failed to send: ${err.message}. The job is still open.`);
   }
 
   const done = await Directive.findOneAndUpdate(
@@ -181,7 +194,11 @@ export const completeDirective = async (req, res) => {
     { $set: { status: 'COMPLETED', deliveredAt: new Date(), deliveredTo: recipientEmail } },
     { new: true }
   );
-  await LegalCounsel.updateOne({ _id: req.user._id }, { $inc: { completedCases: 1 } });
+
+  if (done) {
+    await LegalCounsel.updateOne({ _id: req.user._id }, { $inc: { completedCases: 1 } });
+  }
+
   res.json({ message: 'Sent and completed.', directive: present(done || d) });
 };
 

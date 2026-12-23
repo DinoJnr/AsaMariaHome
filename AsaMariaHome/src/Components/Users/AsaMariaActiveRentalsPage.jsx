@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { getMyActivitiesApi } from '../../api/users/escrow.api';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal';
 import { applyRefundApi } from '../../api/users/walletApi';
 import {
   getTenantMaintenanceOverviewApi,
@@ -41,6 +42,7 @@ export function AsaMariaActiveRentalsPage() {
   const [maintenanceTickets, setMaintenanceTickets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [pinRequest, setPinRequest] = useState(null);
 
   // Maintenance Request Modal State (Residential Rental Only)
   const [maintenanceBooking, setMaintenanceBooking] = useState(null);
@@ -189,14 +191,16 @@ export function AsaMariaActiveRentalsPage() {
     (b) => activeTab === 'ALL' || b.category === activeTab
   );
 
-  const handleRequestRefund = async (booking) => {
+  const handleRequestRefund = (booking) => {
     if (refundRequestedIds.includes(booking.id)) return;
-    try {
-      await applyRefundApi(booking.activityId || booking.id);
-      setRefundRequestedIds((prev) => [...prev, booking.id]);
-    } catch (err) {
-      alert(err.response?.data?.message || 'Unable to submit caution refund request.');
-    }
+    setPinRequest({
+      title: 'Confirm caution refund claim',
+      description: 'Enter your PIN to claim your caution fee back.',
+      onConfirm: async (pin) => {
+        await applyRefundApi(booking.activityId || booking.id, pin);
+        setRefundRequestedIds((prev) => [...prev, booking.id]);
+      },
+    });
   };
 
   const handleAddFaultPhoto = (e) => {
@@ -211,30 +215,34 @@ export function AsaMariaActiveRentalsPage() {
     setFaultPhotoPreviews((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  const handleSubmitMaintenance = async (e) => {
+  const handleSubmitMaintenance = (e) => {
     e.preventDefault();
     if (!maintenanceBooking || !issueDescription.trim()) return;
 
-    try {
-      setSubmitting(true);
-      await createTenantMaintenanceRequestApi({
-        activityId: maintenanceBooking.activityId,
-        issueCategory,
-        urgency,
-        description: issueDescription.trim(),
-        photoFiles: faultPhotoFiles,
-      });
-
-      setMaintenanceBooking(null);
-      setIssueDescription('');
-      setFaultPhotoFiles([]);
-      setFaultPhotoPreviews([]);
-      await loadRentalsAndTickets();
-    } catch (err) {
-      alert(err.response?.data?.message || 'Failed to submit maintenance request.');
-    } finally {
-      setSubmitting(false);
-    }
+    setPinRequest({
+      title: 'Confirm maintenance request',
+      description: 'Enter your PIN to send our workforce. Repair costs are deducted from your caution fee.',
+      onConfirm: async (pin) => {
+        setSubmitting(true);
+        try {
+          await createTenantMaintenanceRequestApi({
+            activityId: maintenanceBooking.activityId,
+            issueCategory,
+            urgency,
+            description: issueDescription.trim(),
+            photoFiles: faultPhotoFiles,
+            pin,
+          });
+          setMaintenanceBooking(null);
+          setIssueDescription('');
+          setFaultPhotoFiles([]);
+          setFaultPhotoPreviews([]);
+          await loadRentalsAndTickets();
+        } finally {
+          setSubmitting(false);
+        }
+      },
+    });
   };
 
   const getTicketBadge = (status) => {
@@ -809,6 +817,7 @@ export function AsaMariaActiveRentalsPage() {
           </div>
         </div>
       )}
+      <TransactionPinModal open={!!pinRequest} onClose={() => setPinRequest(null)} {...pinRequest} />
     </div>
   );
 }

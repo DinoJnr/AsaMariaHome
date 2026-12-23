@@ -31,9 +31,9 @@ export const topUpWalletApi = async (amount) => {
  * Withdraw funds from wallet to a bank account.
  * Backend route: POST /api/wallet/withdraw
  */
-export const withdrawWalletApi = async (amount, bankAccount) => {
+export const withdrawWalletApi = async (amount, bankAccount, pin) => {
   try {
-    const response = await axiosInstance.post('/wallet/withdraw', { amount, bankAccount });
+    const response = await axiosInstance.post('/wallet/withdraw', { amount, bankAccount, pin });
     return response.data;
   } catch (error) {
     throw error;

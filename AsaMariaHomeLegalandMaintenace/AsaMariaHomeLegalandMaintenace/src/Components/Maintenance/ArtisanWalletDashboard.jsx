@@ -40,19 +40,27 @@ export function ArtisanWalletDashboard() {
       setLoading(true);
       const res = await getWorkerPortalOverviewApi();
       const w = res.wallet || {};
+      const jobs = res.jobs || [];
+      const payoutReqs = res.payoutRequests || [];
+
+      const totalWorkmanshipEarned = jobs
+        .filter((j) => j.status === 'COMPLETED_AND_PAID')
+        .reduce((sum, j) => sum + Number(j.netWorkmanship || 0), 0);
+
       setBalances({
-        available: w.availableBalance || 0,
-        pendingWorkmanship: w.pendingWorkmanship || 0,
-        totalEarned: w.totalEarned || 0,
+        available: Number(w.availableBalance || 0),
+        pendingWorkmanship: Number(w.pendingWorkmanship || 0),
+        totalEarned: Math.max(totalWorkmanshipEarned, Number(w.totalEarned || 0)),
         completedJobsCount: w.completedJobsCount || 0,
       });
+
       setBankInfo({
         bankName: w.bankName || 'GTBank',
         accountNumber: w.accountNumber || '',
         accountName: w.accountName || res.worker?.name || '',
       });
 
-      const payouts = (res.jobs || [])
+      const payouts = jobs
         .filter((j) => (j.netWorkmanship || 0) > 0)
         .map((j) => ({
           id: j.ticketId,
@@ -64,7 +72,7 @@ export function ArtisanWalletDashboard() {
           date: new Date(j.updatedAt).toLocaleDateString(),
         }));
 
-      const withdrawals = (res.payoutRequests || [])
+      const withdrawals = payoutReqs
         .filter((p) => p.feeType === 'Artisan Wallet Withdrawal')
         .map((p) => ({
           id: p.requestId,

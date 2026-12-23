@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal';
 import { 
   User, Mail, Phone, MapPin, ShieldCheck, Camera, Lock, Bell, Key, 
   Edit2, Save, Wallet, Eye, EyeOff, Trash2, Plus, Loader2, X, CheckCircle2
@@ -48,6 +49,9 @@ export function AsaMariaUserProfilePage() {
   });
 
   // Security & Pin States
+  const savedPhone = useRef('');
+  const [pinRequest, setPinRequest] = useState(null);
+  const [pageNotice, setPageNotice] = useState('');
   const [hasPinSet, setHasPinSet] = useState(false); // Rely on boolean flag for hashed PINs
   const [isChangingPin, setIsChangingPin] = useState(false);
   const [newPin, setNewPin] = useState('');
@@ -85,6 +89,7 @@ export function AsaMariaUserProfilePage() {
       );
 
       setHasPinSet(pinExists);
+      savedPhone.current = userData.phone || '';
 
       if (updateUser) {
         updateUser(userData);
@@ -111,7 +116,7 @@ export function AsaMariaUserProfilePage() {
     if (!file) return;
 
     try {
-      const res = await updateProfileApi(formData, file);
+      const res = await updateProfileApi({ ...formData, phone: savedPhone.current }, file);
       const updatedUser = res.data || res;
       setFormData((prev) => ({ ...prev, avatar: updatedUser.avatar }));
 
@@ -123,45 +128,85 @@ export function AsaMariaUserProfilePage() {
     }
   };
 
-  const handleSaveProfile = async (e) => {
-    e.preventDefault();
-    try {
-      const res = await updateProfileApi(formData);
-      const updatedUser = res.data || res;
-      setFormData((prev) => ({ ...prev, ...updatedUser }));
-      
-      if (updateUser) {
-        updateUser(updatedUser);
-      }
-
-      setIsEditing(false);
-    } catch (err) {
-      console.error('Failed to save profile:', err);
-    }
+  const requirePinFirst = () => {
+    setShowAddBankModal(false);
+    setActiveTab('security');
+    setPageNotice('Set your transaction PIN first. You need it to add a bank account or change your phone number.');
   };
 
-  const handleSavePin = async () => {
+  const handleSaveProfile = (e) => {
+    e.preventDefault();
+    setPageNotice('');
+    const newPhone = formData.phone.trim();
+    const phoneChanged = newPhone !== '' && newPhone !== savedPhone.current;
+
+    const save = async (pin) => {
+      const res = await updateProfileApi(phoneChanged ? { ...formData, phone: newPhone, pin } : formData);
+      const updatedUser = res.data || res;
+      setFormData((prev) => ({ ...prev, ...updatedUser }));
+      savedPhone.current = updatedUser.phone || savedPhone.current;
+      if (updateUser) updateUser(updatedUser);
+      setIsEditing(false);
+    };
+
+    if (!phoneChanged) {
+      save().catch((err) => setPageNotice(err.response?.data?.message || 'Could not save your profile.'));
+      return;
+    }
+    if (!hasPinSet) {
+      requirePinFirst();
+      return;
+    }
+    setPinRequest({
+      title: 'Confirm phone number change',
+      details: [{ label: 'New number', value: newPhone }],
+      onConfirm: save,
+    });
+  };
+
+  const handleSavePin = () => {
     if (newPin.length !== 4) return;
-    try {
-      await updatePinApi(newPin);
+    setPageNotice('');
+
+    const save = async (currentPin) => {
+      await updatePinApi(newPin, currentPin);
       setHasPinSet(true);
       setIsChangingPin(false);
       setNewPin('');
-    } catch (err) {
-      console.error('Failed to update PIN:', err);
+    };
+
+    if (!hasPinSet) {
+      save().catch((err) => setPageNotice(err.response?.data?.message || 'Could not set your PIN.'));
+      return;
     }
+    setPinRequest({
+      title: 'Enter your current PIN',
+      description: 'Confirm it is you before the PIN is changed.',
+      onConfirm: save,
+    });
   };
 
-  const handleAddBankAccount = async (e) => {
+  const handleAddBankAccount = (e) => {
     e.preventDefault();
-    try {
-      const res = await addBankAccountApi(newBank);
-      setBankAccounts(res.data || res);
-      setNewBank({ bankName: '', accountNumber: '', accountName: '' });
-      setShowAddBankModal(false);
-    } catch (err) {
-      console.error('Failed to add bank account:', err);
+    if (!hasPinSet) {
+      requirePinFirst();
+      return;
     }
+    const bank = { ...newBank };
+    setShowAddBankModal(false);
+    setPinRequest({
+      title: 'Confirm new bank account',
+      details: [
+        { label: 'Bank', value: bank.bankName },
+        { label: 'Account', value: `•••• ${bank.accountNumber.slice(-4)}` },
+        { label: 'Name', value: bank.accountName },
+      ],
+      onConfirm: async (pin) => {
+        const res = await addBankAccountApi({ ...bank, pin });
+        setBankAccounts(res.data || res);
+        setNewBank({ bankName: '', accountNumber: '', accountName: '' });
+      },
+    });
   };
 
   const handleRemoveBankAccount = async (id) => {
@@ -474,6 +519,14 @@ export function AsaMariaUserProfilePage() {
           ))}
         </div>
       )}
+
+      {pageNotice && (
+        <p role="alert" className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-medium text-amber-800">
+          {pageNotice}
+        </p>
+      )}
+
+      <TransactionPinModal open={!!pinRequest} onClose={() => setPinRequest(null)} {...pinRequest} />
 
       {/* Add Bank Account Modal */}
       {showAddBankModal && (

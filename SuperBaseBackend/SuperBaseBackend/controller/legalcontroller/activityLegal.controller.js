@@ -2,6 +2,7 @@
 import crypto from 'crypto';
 import mongoose from 'mongoose';
 import Activity from '../../models/user/Activity.model.js';
+import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
 import User from '../../models/auth/User.model.js';
 import { HttpError } from '../../utils/error.js';
 
@@ -34,6 +35,12 @@ export const payLegalFee = async (req, res) => {
   const existing = await own(req);
   if (existing.legalFeeStatus !== 'Unpaid' || !(existing.legalFee > 0)) {
     throw new HttpError(409, 'There is no unpaid legal fee on this activity.');
+  }
+
+  try {
+    await verifyTransactionPin(User, req.user._id, req.body?.pin);
+  } catch (error) {
+    return pinErrorResponse(res, error);
   }
 
   const claimed = await Activity.findOneAndUpdate(

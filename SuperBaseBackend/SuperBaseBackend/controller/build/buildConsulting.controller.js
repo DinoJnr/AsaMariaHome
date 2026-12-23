@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { getPartnerBalances, syncConstructionPartnerWallet, withPartnerLock } from '../../services/constructionBalance.js';
 import BuildProject from '../../models/build/BuildProject.model.js';
+import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
 import User from '../../models/auth/User.model.js';
 import { ConstructionPartner } from '../../models/construction/ConstructionPartner.model.js';
 import { FinancePayoutRequest } from '../../models/finance/FinanceLedger.model.js';
@@ -146,11 +147,17 @@ export const fundProjectEscrow = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Project not found' });
     }
 
+    try {
+      await verifyTransactionPin(User, userId, req.body?.pin);
+    } catch (error) {
+      return pinErrorResponse(res, error);
+    }
+
     const txId = `TX-${Date.now().toString().slice(-6)}`;
     const receiptRef = `REC-AM-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
     const updatedUser = await User.findOneAndUpdate(
-      { _id: userId, walletBalance: { $gte: amount } },
+      { _id: userId, $expr: { $gte: [{ $subtract: ['$walletBalance', { $ifNull: ['$pendingWithdrawal', 0] }] }, amount] } },
       {
         $inc: { walletBalance: -amount },
         $push: {

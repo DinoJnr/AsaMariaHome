@@ -5,6 +5,7 @@ import { Workforce } from '../../models/auth/Workforce.model.js';
 import { ConstructionPartner } from '../../models/construction/ConstructionPartner.model.js';
 import { LegalWithdrawal } from '../../models/legalmodel/LegalWithdrawal.model.js';
 import { Directive } from '../../models/legalmodel/Directive.model.js';
+import { MaintenanceTicket } from '../../models/maintenance/MaintenanceTicket.model.js';
 import Property from '../../models/agent/Property.model.js';
 import Activity from '../../models/user/Activity.model.js';
 import BuildProject from '../../models/build/BuildProject.model.js';
@@ -134,6 +135,40 @@ async function getOrCreatePartnerWallet(partnerModel, partnerDoc) {
     });
   }
   return wallet;
+}
+
+// Helper: Single source of truth for LegalCounsel live balance (matches Directive + LegalWithdrawal)
+async function computeLegalFirmBalance(counselDoc, excludeRequestId = null) {
+  const [wallet, directives, withdrawals] = await Promise.all([
+    getOrCreatePartnerWallet('LegalCounsel', counselDoc),
+    Directive.find({ counsel: counselDoc._id, status: 'COMPLETED' }).lean(),
+    LegalWithdrawal.find({ counsel: counselDoc._id }).lean(),
+  ]);
+
+  const totalEarned = directives.reduce((sum, d) => {
+    const amt = d.feeOffer?.type === 'FLAT' ? d.feeOffer.flatAmount : d.feeOffer?.firmAmount;
+    return sum + Number(amt || 0);
+  }, 0);
+
+  const totalPaid = withdrawals
+    .filter((w) => w.status === 'APPROVED_PAID')
+    .reduce((sum, w) => sum + Number(w.amount || 0), 0);
+
+  const pendingHold = withdrawals
+    .filter(
+      (w) =>
+        w.status === 'AWAITING_ADMIN_APPROVAL' &&
+        (!excludeRequestId || w.requestId !== excludeRequestId)
+    )
+    .reduce((sum, w) => sum + Number(w.amount || 0), 0);
+
+  const liveAvailable =
+    totalEarned > 0
+      ? Math.max(0, totalEarned - totalPaid - pendingHold)
+      : wallet.availableBalance;
+  const livePaid = totalPaid > 0 ? totalPaid : wallet.totalPaidOut;
+
+  return { wallet, totalEarned, totalPaid, pendingHold, liveAvailable, livePaid };
 }
 
 // ============================================================================
@@ -311,37 +346,15 @@ export const getLegalFeeLedger = async (req, res, next) => {
   try {
     await syncPendingLegalWithdrawals();
 
-    const [counsels, requests, allDirectives, allLegalWithdrawals] = await Promise.all([
+    const [counsels, requests] = await Promise.all([
       LegalCounsel.find({}).select('-password').sort({ createdAt: -1 }),
       FinancePayoutRequest.find({ streamId: 'legal-fee' }).sort({ createdAt: -1 }),
-      Directive.find({ status: 'COMPLETED' }).lean(),
-      LegalWithdrawal.find({}).lean(),
     ]);
 
     const legalSimProfiles = {};
     for (const c of counsels) {
-      const wallet = await getOrCreatePartnerWallet('LegalCounsel', c);
+      const { wallet, liveAvailable, livePaid } = await computeLegalFirmBalance(c);
       const idStr = c._id.toString();
-
-      const counselDirectives = allDirectives.filter((d) => d.counsel?.toString() === idStr);
-      const totalEarned = counselDirectives.reduce((sum, d) => {
-        const amt = d.feeOffer?.type === 'FLAT' ? d.feeOffer.flatAmount : d.feeOffer?.firmAmount;
-        return sum + Number(amt || 0);
-      }, 0);
-
-      const counselWithdrawals = allLegalWithdrawals.filter((w) => w.counsel?.toString() === idStr);
-      const totalPaid = counselWithdrawals
-        .filter((w) => w.status === 'APPROVED_PAID')
-        .reduce((sum, w) => sum + Number(w.amount || 0), 0);
-      const pendingHold = counselWithdrawals
-        .filter((w) => w.status === 'AWAITING_ADMIN_APPROVAL')
-        .reduce((sum, w) => sum + Number(w.amount || 0), 0);
-
-      const liveAvailable =
-        totalEarned > 0
-          ? Math.max(0, totalEarned - totalPaid - pendingHold)
-          : wallet.availableBalance;
-      const livePaid = totalPaid > 0 ? totalPaid : wallet.totalPaidOut;
 
       legalSimProfiles[idStr] = {
         id: idStr,
@@ -814,9 +827,12 @@ const createPayout = async (req, res, next) => {
     } else if (streamId === 'legal-fee') {
       const counsel = await LegalCounsel.findById(beneficiaryId);
       if (!counsel) return res.status(404).json({ success: false, message: 'Law firm not found.' });
-      const wallet = await getOrCreatePartnerWallet('LegalCounsel', counsel);
-      if (amount > (wallet.availableBalance || 0)) {
-        return res.status(400).json({ success: false, message: 'Requested amount exceeds law firm balance.' });
+      const { wallet, liveAvailable } = await computeLegalFirmBalance(counsel);
+      if (amount > liveAvailable) {
+        return res.status(400).json({
+          success: false,
+          message: `Requested amount exceeds law firm balance (Available: ₦${liveAvailable.toLocaleString()}).`,
+        });
       }
       resolvedName = counsel.firmName || counsel.name;
       resolvedEmail = counsel.email;
@@ -1069,33 +1085,108 @@ export const updatePayoutRequestStage = async (req, res, next) => {
           });
         }
         await syncConstructionPartnerWallet(payout.beneficiaryId);
-      } else if (['legal-fee', 'fieldwork-force'].includes(payout.streamId)) {
-        const wallet = await PartnerFinanceWallet.findOneAndUpdate(
-          { partnerId: payout.beneficiaryId, availableBalance: { $gte: payout.payableAmount } },
-          {
-            $inc: {
-              availableBalance: -payout.payableAmount,
-              totalPaidOut: payout.payableAmount,
-            },
-          },
-          { new: true }
-        );
-
-        if (!wallet) {
-          await FinancePayoutRequest.findByIdAndUpdate(payout._id, { $set: { stage: payout.stage, paidAt: null } });
-          return res.status(400).json({ success: false, message: 'Insufficient partner wallet balance for payout.' });
+      } else if (payout.streamId === 'legal-fee') {
+        const counsel = await LegalCounsel.findById(payout.beneficiaryId);
+        if (!counsel) {
+          await FinancePayoutRequest.findByIdAndUpdate(payout._id, {
+            $set: { stage: payout.stage, paidAt: null },
+          });
+          return res.status(404).json({ success: false, message: 'Law firm not found.' });
         }
 
-        if (payout.streamId === 'legal-fee') {
-          await LegalWithdrawal.findOneAndUpdate(
-            { requestId: payout.requestId },
+        const { wallet, liveAvailable, livePaid } = await computeLegalFirmBalance(
+          counsel,
+          payout.requestId
+        );
+
+        if (payout.payableAmount > liveAvailable) {
+          await FinancePayoutRequest.findByIdAndUpdate(payout._id, {
+            $set: { stage: payout.stage, paidAt: null },
+          });
+          return res.status(400).json({
+            success: false,
+            message: `Insufficient law firm balance. Available: ₦${liveAvailable.toLocaleString()}, Requested: ₦${payout.payableAmount.toLocaleString()}.`,
+          });
+        }
+
+        wallet.availableBalance = Math.max(0, liveAvailable - payout.payableAmount);
+        wallet.totalPaidOut = livePaid + payout.payableAmount;
+        await wallet.save();
+
+        await LegalWithdrawal.findOneAndUpdate(
+          { requestId: payout.requestId },
+          {
+            $set: {
+              status: 'APPROVED_PAID',
+              note: `Authorized & paid by Finance (${actorIdentifier})`,
+            },
+          }
+        );
+      } else if (payout.streamId === 'fieldwork-force') {
+        const isMaterialRequest =
+          payout.requestId?.startsWith('FWF-MAT-') ||
+          (payout.feeType || '').toLowerCase().includes('material');
+
+        if (isMaterialRequest) {
+          // 1. Deduct material fee from the TENANT's Activity.cautionFee (not artisan wallet)
+          if (!payout.activityId) {
+            await FinancePayoutRequest.findByIdAndUpdate(payout._id, {
+              $set: { stage: payout.stage, paidAt: null },
+            });
+            return res.status(400).json({
+              success: false,
+              message: 'No linked tenant lease (activityId) found for this material request.',
+            });
+          }
+
+          const activity = await Activity.findById(payout.activityId);
+          if (!activity || (activity.cautionFee || 0) < payout.payableAmount) {
+            await FinancePayoutRequest.findByIdAndUpdate(payout._id, {
+              $set: { stage: payout.stage, paidAt: null },
+            });
+            return res.status(400).json({
+              success: false,
+              message: `Insufficient tenant caution fee. Available: ₦${(activity?.cautionFee || 0).toLocaleString()}, Requested: ₦${payout.payableAmount.toLocaleString()}.`,
+            });
+          }
+
+          activity.cautionFee = Math.max(0, (activity.cautionFee || 0) - payout.payableAmount);
+          await activity.save();
+
+          // 2. Unlock the maintenance ticket so the artisan can buy materials & upload receipts
+          await MaintenanceTicket.findOneAndUpdate(
+            { materialFinanceRequestId: payout.requestId },
             {
               $set: {
-                status: 'APPROVED_PAID',
-                note: `Authorized & paid by Finance (${actorIdentifier})`,
+                materialFeeStatus: 'MATERIAL_FEE_PAID',
+                materialPaidAt: new Date(),
+                status: 'MATERIAL_FUNDED_PURCHASING',
               },
             }
           );
+        } else {
+          // Artisan workmanship withdrawal -> deduct from artisan's PartnerFinanceWallet
+          const wallet = await PartnerFinanceWallet.findOne({ partnerId: payout.beneficiaryId });
+          if (!wallet) {
+            await FinancePayoutRequest.findByIdAndUpdate(payout._id, {
+              $set: { stage: payout.stage, paidAt: null },
+            });
+            return res.status(404).json({ success: false, message: 'Contractor wallet not found.' });
+          }
+
+          if (payout.payableAmount > (wallet.availableBalance || 0)) {
+            await FinancePayoutRequest.findByIdAndUpdate(payout._id, {
+              $set: { stage: payout.stage, paidAt: null },
+            });
+            return res.status(400).json({
+              success: false,
+              message: `Insufficient contractor balance. Available: ₦${(wallet.availableBalance || 0).toLocaleString()}, Requested: ₦${payout.payableAmount.toLocaleString()}.`,
+            });
+          }
+
+          wallet.availableBalance = Math.max(0, (wallet.availableBalance || 0) - payout.payableAmount);
+          wallet.totalPaidOut = (wallet.totalPaidOut || 0) + payout.payableAmount;
+          await wallet.save();
         }
       } else if (payout.streamId === 'caution-refund' && payout.beneficiaryCode) {
         const activity = await Activity.findOneAndUpdate(

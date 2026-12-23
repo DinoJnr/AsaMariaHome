@@ -20,6 +20,7 @@ import {
   Loader2,
   AlertCircle
 } from 'lucide-react';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal';
 import { useAuth } from '../context/AuthContext';
 import { 
   fetchWalletOverview, 
@@ -36,6 +37,7 @@ export function AsaMariaWalletPage() {
   // States
   const [loading, setLoading] = useState(true);
   const [walletBalance, setWalletBalance] = useState(0);
+  const [pendingWithdrawal, setPendingWithdrawal] = useState(0);
   const [totalCautionFeeHeld, setTotalCautionFeeHeld] = useState(0);
   const [activeBookings, setActiveBookings] = useState([]);
   const [generalTransactions, setGeneralTransactions] = useState([]);
@@ -51,6 +53,7 @@ export function AsaMariaWalletPage() {
   const [topUpSuccess, setTopUpSuccess] = useState(false);
   const [topUpError, setTopUpError] = useState('');
   const [withdrawError, setWithdrawError] = useState('');
+  const [pinRequest, setPinRequest] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
  // src/Components/Users/AsaMariaWalletPage.jsx
@@ -62,6 +65,7 @@ const loadWalletData = async () => {
 
     if (res.success) {
       setWalletBalance(res.data.balance || 0);
+      setPendingWithdrawal(res.data.pendingWithdrawal || 0);
       setTotalCautionFeeHeld(res.data.totalCautionFeeHeld || 0);
       setActiveBookings(res.data.activeBookings || []);
       setGeneralTransactions(res.data.transactions || []);
@@ -82,6 +86,8 @@ const loadWalletData = async () => {
   useEffect(() => {
     loadWalletData();
   }, []);
+
+  const availableBalance = Math.max(0, walletBalance - pendingWithdrawal);
 
   const handleApplyRefund = async (bookingId) => {
     try {
@@ -122,33 +128,39 @@ const loadWalletData = async () => {
     }
   };
 
-  const handleWithdraw = async (e) => {
+  const handleWithdraw = (e) => {
     e.preventDefault();
     const amountNum = parseFloat(withdrawAmount);
-    if (!amountNum || amountNum <= 0 || amountNum > walletBalance) return;
+    if (!amountNum || amountNum <= 0 || amountNum > availableBalance) {
+      setWithdrawError(`Enter an amount up to ₦${availableBalance.toLocaleString()}.`);
+      return;
+    }
 
-    try {
-      setIsSubmitting(true);
-      setWithdrawError('');
-      const res = await withdrawWalletApi(amountNum, selectedBank);
-      if (res.success) {
+    if (!selectedBank) {
+      setWithdrawError('Add a bank account in your profile first.');
+      return;
+    }
+
+    setWithdrawError('');
+    setPinRequest({
+      title: 'Confirm withdrawal request',
+      description: 'Enter your PIN to send this request to Finance.',
+      details: [
+        { label: 'Amount', value: `₦${amountNum.toLocaleString()}` },
+        { label: 'Bank', value: selectedBank },
+      ],
+      onConfirm: async (pin) => {
+        await withdrawWalletApi(amountNum, selectedBank, pin);
         setWithdrawSuccess(true);
-        await refreshWalletBalance();
         setTimeout(() => {
           setWithdrawSuccess(false);
           setIsWithdrawModalOpen(false);
           setWithdrawAmount('');
           loadWalletData();
+          refreshWalletBalance();
         }, 1500);
-      }
-    } catch (error) {
-      console.error('Withdrawal failed:', error);
-      setWithdrawError(
-        error.response?.data?.message || 'Withdrawal failed. Please check balance or bank account.'
-      );
-    } finally {
-      setIsSubmitting(false);
-    }
+      },
+    });
   };
 
   if (loading) {
@@ -204,8 +216,13 @@ const loadWalletData = async () => {
               </span>
             </div>
             <div className="text-4xl font-black tracking-tight font-mono">
-              ₦{walletBalance.toLocaleString()}
+              ₦{availableBalance.toLocaleString()}
             </div>
+            {pendingWithdrawal > 0 && (
+              <p className="mt-2 text-xs text-amber-400">
+                ₦{pendingWithdrawal.toLocaleString()} awaiting Finance approval
+              </p>
+            )}
           </div>
 
           <div className="pt-4 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-400">
@@ -438,7 +455,7 @@ const loadWalletData = async () => {
             {withdrawSuccess ? (
               <div className="py-10 text-center space-y-4">
                 <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
-                <h3 className="text-2xl font-black text-slate-900">Withdrawal Initiated!</h3>
+                <h3 className="text-2xl font-black text-slate-900">Sent to Finance for Approval</h3>
               </div>
             ) : (
               <form onSubmit={handleWithdraw} className="space-y-5">
@@ -493,6 +510,7 @@ const loadWalletData = async () => {
           </div>
         </div>
       )}
+      <TransactionPinModal open={!!pinRequest} onClose={() => setPinRequest(null)} {...pinRequest} />
     </div>
   );
 }

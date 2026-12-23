@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
 import User from '../../models/auth/User.model.js';
 
 // Get User Profile
@@ -34,7 +35,14 @@ export const updateProfile = async (req, res) => {
     const updates = {};
 
     if (name) updates.name = name;
-    if (phone) updates.phone = phone;
+    const newPhone = phone ? String(phone).trim() : '';
+    if (newPhone) {
+      const current = await User.findById(req.user?._id || req.user?.id).select('phone');
+      if (newPhone !== current?.phone) {
+        await verifyTransactionPin(User, req.user?._id || req.user?.id, req.body.pin);
+        updates.phone = newPhone;
+      }
+    }
     if (address) updates.address = address;
     if (bio) updates.bio = bio;
 
@@ -58,7 +66,7 @@ export const updateProfile = async (req, res) => {
       data: updatedUser,
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return pinErrorResponse(res, error);
   }
 };
 // Update Transaction PIN (Hashed with bcrypt)
@@ -74,6 +82,15 @@ export const updateTransactionPin = async (req, res) => {
 
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found' });
+    }
+
+    // Changing an existing PIN needs the current one
+    if (user.transactionPin) {
+      try {
+        await verifyTransactionPin(User, userId, req.body.currentPin);
+      } catch (error) {
+        return pinErrorResponse(res, error);
+      }
     }
 
     // Generate salt and hash the PIN
@@ -93,6 +110,15 @@ export const addBankAccount = async (req, res) => {
   try {
     const { bankName, accountNumber, accountName } = req.body;
     const userId = req.user?._id || req.user?.id;
+
+    if (!bankName?.trim() || !accountName?.trim() || !/^\d{10}$/.test(String(accountNumber || '').trim())) {
+      return res.status(400).json({ success: false, message: 'Enter the bank name, account name and a 10-digit account number.' });
+    }
+    try {
+      await verifyTransactionPin(User, userId, req.body?.pin);
+    } catch (error) {
+      return pinErrorResponse(res, error);
+    }
 
     const user = await User.findById(userId);
     const isFirstAccount = user.bankAccounts.length === 0;

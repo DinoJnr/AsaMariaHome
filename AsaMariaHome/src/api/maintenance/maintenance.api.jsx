@@ -12,8 +12,10 @@ export const createTenantMaintenanceRequestApi = async ({
   urgency,
   description,
   photoFiles = [],
+  pin,
 }) => {
   const formData = new FormData();
+  formData.append('pin', pin);
   formData.append('activityId', activityId);
   formData.append('issueCategory', issueCategory);
   formData.append('urgency', urgency || 'NORMAL');

@@ -30,6 +30,7 @@ import {
 import { AsaMariaFooter } from '../Users/AsaMariaFooter';
 import { getPublicPropertiesApi } from '../../api/users/publicProperties.api';
 import { requestInspectionsApi, requestInspectionApi } from '../../api/users/Inspections.api';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal';
 import { getEscrowQuoteApi, initiateEscrowApi } from '../../api/users/escrow.api';
 
 // Adjust to your real routes
@@ -537,6 +538,7 @@ function EscrowPaymentModal({ propertyId, onClose }) {
   const [paying, setPaying] = useState(false);
   const [error, setError] = useState('');
   const [needsLogin, setNeedsLogin] = useState(false);
+  const [pinRequest, setPinRequest] = useState(null);
   const [paid, setPaid] = useState(null);
 
   useEffect(() => {
@@ -556,20 +558,27 @@ function EscrowPaymentModal({ propertyId, onClose }) {
     return () => { active = false; };
   }, [propertyId]);
 
-  const handlePay = async () => {
+  const payWithPin = async (pin) => {
     if (paying) return;
     try {
       setPaying(true);
       setError('');
-      const res = await initiateEscrowApi(propertyId);
+      const res = await initiateEscrowApi(propertyId, pin);
       setPaid(res.data);
     } catch (err) {
       if (err?.response?.status === 401) setNeedsLogin(true);
-      else setError(err?.response?.data?.message || 'Payment failed. You were not charged.');
+      else throw err; // the PIN box shows the reason
     } finally {
       setPaying(false);
     }
   };
+
+  const handlePay = () =>
+    setPinRequest({
+      title: 'Confirm property payment',
+      details: [{ label: 'Total', value: `₦${Number(quote?.total || 0).toLocaleString()}` }],
+      onConfirm: payWithPin,
+    });
 
   const balanceAfter = quote ? quote.walletBalance - quote.total : 0;
 
@@ -723,6 +732,7 @@ function EscrowPaymentModal({ propertyId, onClose }) {
           </>
         )}
       </div>
+      <TransactionPinModal open={!!pinRequest} onClose={() => setPinRequest(null)} {...pinRequest} />
     </div>
   );
 }

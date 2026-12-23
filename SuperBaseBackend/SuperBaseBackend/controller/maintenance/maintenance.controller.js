@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
 import Activity from '../../models/user/Activity.model.js';
 import User from '../../models/auth/User.model.js';
 import Property from '../../models/agent/Property.model.js';
@@ -126,6 +127,12 @@ export const createTenantMaintenanceRequest = async (req, res, next) => {
         success: false,
         message: 'Eligible residential rental lease not found.',
       });
+    }
+
+    try {
+      await verifyTransactionPin(User, userId, req.body?.pin);
+    } catch (error) {
+      return pinErrorResponse(res, error);
     }
 
     const uploadedPhotos = await uploadMultipleBuffers(
@@ -346,14 +353,34 @@ export const adminDispatchSpecialist = async (req, res, next) => {
 
 /**
  * PATCH /maintenance/admin/tickets/:id/approve-materials
- * Admin calls tenant to verify quotation & authorizes Finance material disbursement.
+ * Admin calls tenant to verify quotation & authorizes Finance material disbursement:
+ * 1. Deducts materialSubtotal from the tenant's Activity.cautionFee
+ * 2. Unlocks the ticket to MATERIAL_FUNDED_PURCHASING
+ * 3. Does NOT add materialSubtotal to the artisan's availableBalance
  */
 export const adminApproveMaterialFee = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const ticket = await MaintenanceTicket.findById(id).populate('assignedWorker');
+    const ticket = await MaintenanceTicket.findById(id)
+      .populate('assignedWorker')
+      .populate('activity');
 
     if (!ticket) return res.status(404).json({ success: false, message: 'Ticket not found.' });
+
+    const materialCost = Number(ticket.materialSubtotal || 0);
+
+    // Deduct material fee from tenant's caution escrow (not artisan wallet)
+    if (ticket.activity && materialCost > 0 && ticket.materialFeeStatus !== 'MATERIAL_FEE_PAID') {
+      const actDoc = await Activity.findById(ticket.activity._id);
+      if (!actDoc || (actDoc.cautionFee || 0) < materialCost) {
+        return res.status(400).json({
+          success: false,
+          message: `Insufficient tenant caution fee. Available: ₦${(actDoc?.cautionFee || 0).toLocaleString()}, Required: ₦${materialCost.toLocaleString()}.`,
+        });
+      }
+      actDoc.cautionFee = Math.max(0, (actDoc.cautionFee || 0) - materialCost);
+      await actDoc.save();
+    }
 
     ticket.materialFeeStatus = 'MATERIAL_FEE_PAID';
     ticket.materialPaidAt = new Date();
@@ -373,15 +400,9 @@ export const adminApproveMaterialFee = async (req, res, next) => {
       );
     }
 
-    if (ticket.assignedWorker && ticket.materialSubtotal > 0) {
-      const wallet = await getOrCreateWorkforceWallet(ticket.assignedWorker);
-      wallet.availableBalance += ticket.materialSubtotal;
-      await wallet.save();
-    }
-
     return res.status(200).json({
       success: true,
-      message: 'Material fee authorized and unlocked for specialist.',
+      message: 'Material fee deducted from tenant caution escrow and unlocked for specialist.',
       ticket,
     });
   } catch (error) {
@@ -392,7 +413,7 @@ export const adminApproveMaterialFee = async (req, res, next) => {
 /**
  * PATCH /maintenance/admin/tickets/:id/complete-signoff
  * Admin confirms satisfaction with tenant by phone and marks job complete:
- * 1. Deducts total (materialSubtotal + grossWorkmanship) from tenant's Activity.cautionFee
+ * 1. Deducts remaining workmanship (or total if materials were not yet deducted) from tenant's Activity.cautionFee
  * 2. Automatically credits netWorkmanship (gross - 5% platform fee) into specialist's PartnerFinanceWallet
  * 3. Logs OutwardTransaction audit record in Finance Console
  */
@@ -408,21 +429,27 @@ export const adminCompleteAndAutoPayWorkmanship = async (req, res, next) => {
       return res.status(409).json({ success: false, message: 'Ticket already completed and settled.' });
     }
 
-    const totalBill = (ticket.materialSubtotal || 0) + (ticket.grossWorkmanship || 0);
-    const netLabor = ticket.netWorkmanship || 0;
-    const platformCut = ticket.platformFee || 0;
+    const materialCost = Number(ticket.materialSubtotal || 0);
+    const laborGross = Number(ticket.grossWorkmanship || 0);
+    const totalBill = materialCost + laborGross;
+    const netLabor = Number(ticket.netWorkmanship || 0);
+    const platformCut = Number(ticket.platformFee || 0);
 
-    if (ticket.activity) {
+    // Only deduct workmanship if materials were already deducted during Stage 2
+    const amountToDeductNow =
+      ticket.materialFeeStatus === 'MATERIAL_FEE_PAID' ? laborGross : totalBill;
+
+    if (ticket.activity && amountToDeductNow > 0) {
       const actDoc = await Activity.findById(ticket.activity._id);
       if (actDoc) {
-        actDoc.cautionFee = Math.max(0, (actDoc.cautionFee || 0) - totalBill);
+        actDoc.cautionFee = Math.max(0, (actDoc.cautionFee || 0) - amountToDeductNow);
         await actDoc.save();
       }
     }
 
     if (ticket.assignedWorker && netLabor > 0) {
       const wallet = await getOrCreateWorkforceWallet(ticket.assignedWorker);
-      wallet.availableBalance += netLabor;
+      wallet.availableBalance = (wallet.availableBalance || 0) + netLabor;
       await wallet.save();
     }
 
@@ -437,7 +464,7 @@ export const adminCompleteAndAutoPayWorkmanship = async (req, res, next) => {
       providerGmail: ticket.assignedWorker?.email || 'workforce@asamaria.com',
       grossInvoice: totalBill,
       tenantDebitedTotal: totalBill,
-      providerNetPaid: (ticket.materialSubtotal || 0) + netLabor,
+      providerNetPaid: materialCost + netLabor,
       platformFeeEarned: platformCut,
       affectedTenants: [
         {
@@ -458,7 +485,7 @@ export const adminCompleteAndAutoPayWorkmanship = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      message: `Job marked complete. Deducted ₦${totalBill.toLocaleString()} from caution escrow and auto-credited ₦${netLabor.toLocaleString()} workmanship.`,
+      message: `Job marked complete. Deducted ₦${amountToDeductNow.toLocaleString()} from caution escrow and auto-credited ₦${netLabor.toLocaleString()} workmanship.`,
       ticket,
     });
   } catch (error) {
@@ -726,7 +753,8 @@ export const workerSubmitCompletionProof = async (req, res, next) => {
 
 /**
  * POST /maintenance/worker/wallet/withdraw
- * Specialist withdraws available balance from PartnerFinanceWallet -> creates FinancePayoutRequest.
+ * Specialist requests a withdrawal from PartnerFinanceWallet -> creates FinancePayoutRequest.
+ * Balance is deducted ONCE by Finance when marking the request PAID (avoids double-deduction).
  */
 export const workerRequestWithdrawal = async (req, res, next) => {
   try {
@@ -748,7 +776,6 @@ export const workerRequestWithdrawal = async (req, res, next) => {
     if (bankName) wallet.bankName = bankName;
     if (accountNumber) wallet.accountNumber = accountNumber;
     if (accountName) wallet.accountName = accountName;
-    wallet.availableBalance -= amount;
     await wallet.save();
 
     const payout = await FinancePayoutRequest.create({

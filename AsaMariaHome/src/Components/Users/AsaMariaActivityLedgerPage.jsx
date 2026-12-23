@@ -19,6 +19,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal';
 import { getMyActivitiesApi, requestAgentApi, payLegalFeeApi } from '../../api/users/escrow.api';
 
 const CATEGORY_LABEL = {
@@ -492,23 +493,33 @@ function PayLegalFeeModal({ activity, onClose, onPaid }) {
   const [paying, setPaying] = useState(false);
   const [error, setError] = useState('');
   const [short, setShort] = useState(false);
+  const [pinRequest, setPinRequest] = useState(null);
 
-  const handlePay = async () => {
+  const payWithPin = async (pin) => {
     if (paying) return;
     try {
       setPaying(true);
       setError('');
-      const res = await payLegalFeeApi(activity._id);
+      const res = await payLegalFeeApi(activity._id, pin);
       onPaid(res.data.activity);
     } catch (err) {
-      setShort(err?.response?.data?.code === 'INSUFFICIENT_FUNDS');
-      setError(err?.response?.data?.message || 'Payment failed. You were not charged.');
+      if (err?.response?.data?.code !== 'INSUFFICIENT_FUNDS') throw err; // the PIN box shows it
+      setShort(true);
+      setError(err.response.data.message);
     } finally {
       setPaying(false);
     }
   };
 
+  const handlePay = () =>
+    setPinRequest({
+      title: 'Confirm legal fee payment',
+      details: [{ label: 'Amount', value: naira(activity.legalFee) }],
+      onConfirm: payWithPin,
+    });
+
   return (
+    <>
     <Modal onClose={paying ? () => {} : onClose} narrow>
       <div className="space-y-4 text-center">
         <div className="w-10 h-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center mx-auto">
@@ -547,5 +558,7 @@ function PayLegalFeeModal({ activity, onClose, onPaid }) {
         )}
       </div>
     </Modal>
+    <TransactionPinModal open={!!pinRequest} onClose={() => setPinRequest(null)} {...pinRequest} />
+    </>
   );
 }

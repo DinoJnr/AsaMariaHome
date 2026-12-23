@@ -26,9 +26,10 @@ export const submitQuoteDecisionApi = async (projectId, decision, tierKey) => {
   return response.data;
 };
 
-export const fundProjectEscrowApi = async (projectId, amount) => {
+export const fundProjectEscrowApi = async (projectId, amount, pin) => {
   const response = await axiosInstance.post(`/build-consulting/projects/${projectId}/fund-escrow`, {
     amount: Number(amount),
+    pin,
   });
   return response.data;
 };

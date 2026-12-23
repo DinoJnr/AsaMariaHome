@@ -2,6 +2,7 @@
 import crypto from 'crypto';
 import mongoose from 'mongoose';
 import { Property } from '../../models/agent/Property.model.js';
+import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
 import User from '../../models/auth/User.model.js';
 import Agent from '../../models/auth/Agent.model.js';
 import Activity from '../../models/user/Activity.model.js';
@@ -159,6 +160,11 @@ export const initiateEscrow = async (req, res) => {
 
   try {
     // 1. Atomically reserve the property so two buyers can't pay for the same one
+    try {
+      await verifyTransactionPin(User, userId, req.body?.pin);
+    } catch (error) {
+      return pinErrorResponse(res, error);
+    }
     const property = await Property.findOneAndUpdate(
       { _id: propertyId, status: 'Active', isListed: { $ne: false } },
       { $set: { status: 'Under Escrow' } },
@@ -211,7 +217,7 @@ export const initiateEscrow = async (req, res) => {
 
     // 2. Atomic wallet debit: only succeeds if the balance covers the total
     const user = await User.findOneAndUpdate(
-      { _id: userId, walletBalance: { $gte: b.total } },
+      { _id: userId, $expr: { $gte: [{ $subtract: ['$walletBalance', { $ifNull: ['$pendingWithdrawal', 0] }] }, b.total] } },
       { $inc: { walletBalance: -b.total }, $push: push },
       { new: true }
     ).select('walletBalance name');
@@ -321,6 +327,12 @@ export const payLegalFee = async (req, res) => {
   if (!mongoose.isValidObjectId(id)) return res.status(400).json({ success: false, message: 'Invalid ID' });
 
   try {
+    await verifyTransactionPin(User, userId, req.body?.pin);
+  } catch (error) {
+    return pinErrorResponse(res, error);
+  }
+
+  try {
     // Claim the payment first so a double-click can't charge twice
     const activity = await Activity.findOneAndUpdate(
       { _id: id, user: userId, legalFeeStatus: 'Unpaid', legalFee: { $gt: 0 } },
@@ -333,7 +345,7 @@ export const payLegalFee = async (req, res) => {
 
     const fee = activity.legalFee;
     const user = await User.findOneAndUpdate(
-      { _id: userId, walletBalance: { $gte: fee } },
+      { _id: userId, $expr: { $gte: [{ $subtract: ['$walletBalance', { $ifNull: ['$pendingWithdrawal', 0] }] }, fee] } },
       {
         $inc: { walletBalance: -fee },
         $push: {
