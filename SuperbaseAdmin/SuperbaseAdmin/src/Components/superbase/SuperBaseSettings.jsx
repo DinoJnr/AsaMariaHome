@@ -47,11 +47,13 @@ export default function SuperBaseSettings() {
   // Security Policies State
   const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState('30');
   const [allowedIpList, setAllowedIpList] = useState('');
-  const [masterKey, setMasterKey] = useState('Phitom2004$');
+  const [masterKey, setMasterKey] = useState('');
   const [showMasterKey, setShowMasterKey] = useState(false);
 
   const [saveSuccess, setSaveSuccess] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [hasMasterKey, setHasMasterKey] = useState(false);
 
   // Hydrate settings from backend
   const fetchSettings = async () => {
@@ -62,6 +64,7 @@ export default function SuperBaseSettings() {
 
     try {
       setLoading(true);
+      setLoadFailed(false);
       const data = await getSystemSettingsApi();
       if (data) {
         setMaintenanceMode(!!data.maintenanceMode);
@@ -69,10 +72,11 @@ export default function SuperBaseSettings() {
         setForceMFA(data.forceMFA !== undefined ? !!data.forceMFA : true);
         setSessionTimeoutMinutes(data.sessionTimeoutMinutes || '30');
         setAllowedIpList(data.allowedIpList || '');
-        setMasterKey(data.masterKey || 'Phitom2004$');
+        setHasMasterKey(!!data.hasMasterKey);
       }
     } catch (err) {
       console.error('Failed to load settings:', err);
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -96,11 +100,32 @@ export default function SuperBaseSettings() {
         forceMFA,
         sessionTimeoutMinutes,
         allowedIpList,
-        masterKey,
+        ...(masterKey && { masterKey }), // only sent when changing it
       };
 
       const response = await updateSystemSettingsApi(payload);
+      if (masterKey) {
+        setMasterKey('');
+        setHasMasterKey(true);
+      }
       setSaveSuccess(response.message || 'High-security policy changes applied and deployed to system gateway.');
+      setTimeout(() => setSaveSuccess(''), 5000);
+    } catch (err) {
+      setErrorMessage(err.response?.data?.message || 'Failed to apply system settings.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Emergency switches apply as soon as they are confirmed
+  const toggleEmergency = async (field, value, setter, label) => {
+    if (!window.confirm(`${value ? 'Turn ON' : 'Turn OFF'} "${label}" now?`)) return;
+    setSaving(true);
+    setErrorMessage('');
+    try {
+      await updateSystemSettingsApi({ [field]: value });
+      setter(value);
+      setSaveSuccess(`${label} is now ${value ? 'ON' : 'OFF'}.`);
       setTimeout(() => setSaveSuccess(''), 5000);
     } catch (err) {
       setErrorMessage(err.response?.data?.message || 'Failed to apply system settings.');
@@ -138,6 +163,17 @@ export default function SuperBaseSettings() {
       <div className="flex items-center justify-center min-h-[400px] font-mono text-slate-400">
         <Loader2 className="w-6 h-6 animate-spin mr-2 text-purple-400" />
         <span>Decrypting System Settings...</span>
+      </div>
+    );
+  }
+
+  if (loadFailed) {
+    return (
+      <div className="max-w-md mx-auto my-12 p-6 text-center text-xs text-rose-400 space-y-3">
+        <p>Could not load the settings, so editing is disabled.</p>
+        <button type="button" onClick={fetchSettings} className="px-4 py-2 bg-purple-600 text-white rounded-xl font-bold">
+          Retry
+        </button>
       </div>
     );
   }
@@ -202,7 +238,8 @@ export default function SuperBaseSettings() {
               </span>
               <button
                 type="button"
-                onClick={() => setMaintenanceMode(!maintenanceMode)}
+                disabled={saving}
+                onClick={() => toggleEmergency('maintenanceMode', !maintenanceMode, setMaintenanceMode, 'Full System Lock')}
                 className={`w-11 h-6 rounded-full transition-colors relative ${
                   maintenanceMode ? 'bg-rose-500' : 'bg-slate-800'
                 }`}
@@ -227,7 +264,8 @@ export default function SuperBaseSettings() {
               </span>
               <button
                 type="button"
-                onClick={() => setBlockSubAdminLogins(!blockSubAdminLogins)}
+                disabled={saving}
+                onClick={() => toggleEmergency('blockSubAdminLogins', !blockSubAdminLogins, setBlockSubAdminLogins, 'Suspend Sub Admin Access')}
                 className={`w-11 h-6 rounded-full transition-colors relative ${
                   blockSubAdminLogins ? 'bg-amber-500' : 'bg-slate-800'
                 }`}
@@ -258,7 +296,7 @@ export default function SuperBaseSettings() {
               <div className="flex items-center justify-between p-3.5 bg-slate-950 border border-slate-800 rounded-xl">
                 <div>
                   <p className="font-bold text-white">Enforce Mandatory MFA</p>
-                  <p className="text-[11px] text-slate-500">Require 2FA authentication on all Sub & Super Admin logins.</p>
+                  <p className="text-[11px] text-slate-500">Saved only: 2FA is not yet enforced at login.</p>
                 </div>
                 <input
                   type="checkbox"
@@ -271,7 +309,7 @@ export default function SuperBaseSettings() {
               <div>
                 <label className="block font-bold text-slate-300 mb-1.5 flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Inactivity Session Timeout (Minutes)</span>
+                  <span>Inactivity Session Timeout (Minutes, not yet enforced)</span>
                 </label>
                 <select
                   value={sessionTimeoutMinutes}
@@ -295,6 +333,8 @@ export default function SuperBaseSettings() {
                     type={showMasterKey ? "text" : "password"}
                     value={masterKey}
                     onChange={(e) => setMasterKey(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder={hasMasterKey ? 'Key is set. Type to replace it' : 'Set a new key'}
                     className="w-full pr-10 pl-3 py-3 bg-slate-950 border border-slate-800 rounded-xl font-mono text-white focus:outline-none focus:ring-2 focus:ring-purple-500"
                   />
                   <button
@@ -326,7 +366,7 @@ export default function SuperBaseSettings() {
                   placeholder="Enter 1 IP or CIDR per line..."
                   className="w-full p-3 bg-slate-950 border border-slate-800 rounded-xl font-mono text-xs text-white focus:outline-none focus:ring-2 focus:ring-purple-500 leading-relaxed"
                 />
-                <p className="text-[10px] text-slate-500 mt-1">Requests originating outside these IP blocks will be rejected by gateway firewalls.</p>
+                <p className="text-[10px] text-slate-500 mt-1">Admin requests from outside this list are rejected. Leave empty to allow all.</p>
               </div>
 
               <div className="p-4 bg-slate-950 border border-slate-800 rounded-2xl space-y-2 text-[11px] font-mono">

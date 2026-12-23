@@ -18,10 +18,10 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { fetchAgentWalletApi, requestAgentWithdrawalApi } from '../../api/agent/agentWalletApi';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal';
 
 export function AsaMariaCommissionEarnings() {
   const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -38,7 +38,10 @@ export function AsaMariaCommissionEarnings() {
     pendingBalance: 0,
     totalRevenue: 0,
   });
-  const [primaryBank, setPrimaryBank] = useState(null);
+  const [bankAccounts, setBankAccounts] = useState([]);
+  const [selectedBankId, setSelectedBankId] = useState('');
+  const [pinRequest, setPinRequest] = useState(null); // config for the shared PIN modal
+  const [notice, setNotice] = useState('');
   const [transactions, setTransactions] = useState([]);
 
   // Net withdrawable balance after subtracting pending Finance requests
@@ -55,7 +58,10 @@ export function AsaMariaCommissionEarnings() {
       const result = await fetchAgentWalletApi();
 
       setBalances(result.data.balances);
-      setPrimaryBank(result.data.primaryBank);
+      const banks = result.data.bankAccounts || (result.data.primaryBank ? [result.data.primaryBank] : []);
+      setBankAccounts(banks);
+      const preferred = banks.find((b) => b.isPrimary) || banks[0];
+      setSelectedBankId(preferred ? String(preferred._id) : '');
       setTransactions(result.data.transactions);
     } catch (err) {
       setError(err.message || 'Error connecting to server.');
@@ -128,7 +134,7 @@ export function AsaMariaCommissionEarnings() {
     a.click();
   };
 
-  const handleRequestPayout = async (e) => {
+  const handleRequestPayout = (e) => {
     e.preventDefault();
     const amountNum = parseFloat(payoutAmount);
 
@@ -144,33 +150,38 @@ export function AsaMariaCommissionEarnings() {
       return;
     }
 
-    setSubmitting(true);
-    setPayoutError('');
-
-    try {
-      const result = await requestAgentWithdrawalApi(
-        amountNum,
-        primaryBank?._id || primaryBank?.id || null
-      );
-
-      setBalances({
-        availableBalance: result.data.availableBalance,
-        pendingBalance: result.data.pendingBalance,
-        totalRevenue: result.data.totalRevenue,
-      });
-
-      setTransactions((prev) => [result.data.newTransaction, ...prev]);
-
-      setIsPayoutModalOpen(false);
-      setPayoutAmount('');
-      alert(
-        'Withdrawal permission request sent to the Financial Dashboard! Your balance will be updated once Finance confirms payment.'
-      );
-    } catch (err) {
-      setPayoutError(err.message || 'Error submitting payout request.');
-    } finally {
-      setSubmitting(false);
+    const bank = bankAccounts.find((b) => String(b._id) === selectedBankId);
+    if (!bank) {
+      setPayoutError('Choose the bank account that should receive this payout.');
+      return;
     }
+
+    setPayoutError('');
+    setPinRequest({
+      title: 'Confirm withdrawal request',
+      description: 'Enter your PIN to send this request to Finance.',
+      details: [
+        { label: 'Amount', value: `₦${amountNum.toLocaleString()}` },
+        { label: 'Bank', value: bank.bankName },
+        { label: 'Account', value: `•••• ${String(bank.accountNumber).slice(-4)}` },
+        { label: 'Name', value: bank.accountName },
+      ],
+      onConfirm: async (pin) => {
+        const result = await requestAgentWithdrawalApi(amountNum, bank._id, pin);
+
+        setBalances({
+          availableBalance: result.data.availableBalance,
+          pendingBalance: result.data.pendingBalance,
+          totalRevenue: result.data.totalRevenue,
+        });
+        setTransactions((prev) => [result.data.newTransaction, ...prev]);
+        setIsPayoutModalOpen(false);
+        setPayoutAmount('');
+        setNotice(
+          'Withdrawal request sent to Finance. Your balance updates once Finance confirms payment.'
+        );
+      },
+    });
   };
 
   const handleQuickAmount = (percentage) => {
@@ -190,6 +201,15 @@ export function AsaMariaCommissionEarnings() {
 
   return (
     <div className="space-y-6">
+      {notice && (
+        <div className="flex items-start justify-between gap-3 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs font-medium text-emerald-300">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice('')} aria-label="Dismiss" className="text-emerald-300 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* PAGE HEADER */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
         <div>
@@ -471,25 +491,62 @@ export function AsaMariaCommissionEarnings() {
             </div>
 
             <form onSubmit={handleRequestPayout} className="space-y-4">
-              <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl space-y-1">
+              <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] font-mono uppercase text-slate-500 font-bold">
-                    Settlement Destination
+                    Pay to
                   </span>
                   <Building2 className="w-3.5 h-3.5 text-slate-400" />
                 </div>
-                {primaryBank ? (
-                  <>
-                    <p className="text-xs font-bold text-slate-200">
-                      {primaryBank.bankName} •••••• {primaryBank.accountNumber.slice(-4)}
-                    </p>
-                    <p className="text-[10px] text-slate-400">{primaryBank.accountName}</p>
-                  </>
-                ) : (
-                  <p className="text-xs text-amber-400 font-medium">
-                    No bank account linked yet — request will go to Finance Dashboard for manual
-                    account confirmation & payout.
+
+                {bankAccounts.length === 0 ? (
+                  <p className="p-3 bg-slate-950 border border-slate-800 rounded-xl text-xs text-amber-400 font-medium leading-relaxed">
+                    No bank account linked yet. Add one in your profile under Escrow Settlement Payouts, then come back to request a payout.
                   </p>
+                ) : (
+                  <div role="radiogroup" aria-label="Bank account" className="space-y-2 max-h-48 overflow-y-auto">
+                    {bankAccounts.map((acc) => {
+                      const selected = selectedBankId === String(acc._id);
+                      return (
+                        <button
+                          key={acc._id}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          onClick={() => {
+                            setSelectedBankId(String(acc._id));
+                            setPayoutError('');
+                          }}
+                          className={`w-full text-left p-3 rounded-xl border flex items-center justify-between gap-3 transition-colors ${
+                            selected
+                              ? 'bg-emerald-500/10 border-emerald-500/40'
+                              : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-200 flex items-center gap-2">
+                              <span>
+                                {acc.bankName} •••• {String(acc.accountNumber).slice(-4)}
+                              </span>
+                              {acc.isPrimary && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-slate-800 text-[10px] font-semibold text-slate-300">
+                                  Primary
+                                </span>
+                              )}
+                            </p>
+                            <p className="text-[10px] text-slate-400 truncate">{acc.accountName}</p>
+                          </div>
+                          <span
+                            className={`w-4 h-4 rounded-full border shrink-0 flex items-center justify-center ${
+                              selected ? 'border-emerald-400' : 'border-slate-600'
+                            }`}
+                          >
+                            {selected && <span className="w-2 h-2 rounded-full bg-emerald-400" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
 
@@ -562,17 +619,23 @@ export function AsaMariaCommissionEarnings() {
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting || withdrawableBalance <= 0}
+                  disabled={withdrawableBalance <= 0 || bankAccounts.length === 0}
                   className="py-2 px-5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-emerald-500/20 transition-all flex items-center gap-2"
                 >
-                  {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{submitting ? 'Sending...' : 'Send Request to Finance'}</span>
+                  <span>Continue</span>
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      <TransactionPinModal
+        variant="dark"
+        open={!!pinRequest}
+        onClose={() => setPinRequest(null)}
+        {...pinRequest}
+      />
     </div>
   );
 }

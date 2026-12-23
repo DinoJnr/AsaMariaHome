@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { BASE_URL } from '../../api/config';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal';
 import {
   fetchAgentProfileApi,
   updateAgentProfileApi,
@@ -29,6 +30,9 @@ export function AsaMariaAgentProfilePage() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('personal');
   const [isEditing, setIsEditing] = useState(false);
+  const savedPhone = useRef('');
+  const [pinRequest, setPinRequest] = useState(null); // config for the shared PIN modal
+  const [pageNotice, setPageNotice] = useState('');
 
   // Agent Profile Form State
   const [formData, setFormData] = useState({
@@ -84,6 +88,7 @@ export function AsaMariaAgentProfilePage() {
         avatar: agentData.avatar || '',
       });
 
+      savedPhone.current = agentData.phone || '';
       setHasPinSet(Boolean(agentData.hasPin || agentData.transactionPin));
       setBankAccounts(agentData.bankAccounts || []);
       if (agentData.notifications) setNotifications(agentData.notifications);
@@ -106,7 +111,7 @@ export function AsaMariaAgentProfilePage() {
     if (!file) return;
 
     try {
-      const res = await updateAgentProfileApi(formData, file);
+      const res = await updateAgentProfileApi({ ...formData, phone: savedPhone.current }, file);
       const updated = res.data || res;
       setFormData((prev) => ({ ...prev, avatar: updated.avatar }));
       if (updateUser) updateUser({ avatar: updated.avatar });
@@ -115,41 +120,89 @@ export function AsaMariaAgentProfilePage() {
     }
   };
 
-  const handleSaveProfile = async (e) => {
-    e.preventDefault();
-    try {
-      const res = await updateAgentProfileApi(formData);
-      const updated = res.data || res;
-      setFormData((prev) => ({ ...prev, ...updated }));
-      if (updateUser) updateUser(updated);
-      setIsEditing(false);
-    } catch (err) {
-      console.error('Failed to save agent profile:', err);
-    }
+  const requirePinFirst = () => {
+    setShowAddBankModal(false);
+    setActiveTab('security');
+    setPageNotice('Set your transaction PIN first. You need it to add a bank account or change your phone number.');
   };
 
-  const handleSavePin = async () => {
+  const handleSaveProfile = (e) => {
+    e.preventDefault();
+    setPageNotice('');
+    const newPhone = formData.phone.trim();
+    const phoneChanged = newPhone !== '' && newPhone !== savedPhone.current;
+
+    const save = async (pin) => {
+      const res = await updateAgentProfileApi(phoneChanged ? { ...formData, phone: newPhone, pin } : formData);
+      const updated = res.data || res;
+      setFormData((prev) => ({ ...prev, ...updated }));
+      savedPhone.current = updated.phone || savedPhone.current;
+      if (updateUser) updateUser(updated);
+      setIsEditing(false);
+    };
+
+    // Changing the phone number needs the PIN. Other details save freely.
+    if (!phoneChanged) {
+      save().catch((err) => setPageNotice(err.message));
+      return;
+    }
+    if (!hasPinSet) {
+      requirePinFirst();
+      return;
+    }
+    setPinRequest({
+      title: 'Confirm phone number change',
+      description: 'Enter your PIN to update the phone number on your account.',
+      details: [{ label: 'New number', value: newPhone }],
+      onConfirm: save,
+    });
+  };
+
+  const handleSavePin = () => {
     if (newPin.length !== 4) return;
-    try {
-      await updateAgentPinApi(newPin);
+    setPageNotice('');
+
+    const save = async (currentPin) => {
+      await updateAgentPinApi(newPin, currentPin);
       setHasPinSet(true);
       setIsChangingPin(false);
       setNewPin('');
-    } catch (err) {
-      console.error('Failed to update PIN:', err);
+    };
+
+    // First time: no current PIN exists. Changing: the current PIN is required.
+    if (!hasPinSet) {
+      save().catch((err) => setPageNotice(err.message));
+      return;
     }
+    setPinRequest({
+      title: 'Enter your current PIN',
+      description: 'Confirm it is you before the PIN is changed.',
+      onConfirm: save,
+    });
   };
 
-  const handleAddBankAccount = async (e) => {
+  const handleAddBankAccount = (e) => {
     e.preventDefault();
-    try {
-      const res = await addAgentBankAccountApi(newBank);
-      setBankAccounts(res.data || res);
-      setNewBank({ bankName: '', accountNumber: '', accountName: '' });
-      setShowAddBankModal(false);
-    } catch (err) {
-      console.error('Failed to add bank account:', err);
+    if (!hasPinSet) {
+      requirePinFirst();
+      return;
     }
+    const bank = { ...newBank };
+    setShowAddBankModal(false);
+    setPinRequest({
+      title: 'Confirm new bank account',
+      description: 'Enter your PIN to add this settlement account.',
+      details: [
+        { label: 'Bank', value: bank.bankName },
+        { label: 'Account', value: `\u2022\u2022\u2022\u2022${bank.accountNumber.slice(-4)}` },
+        { label: 'Name', value: bank.accountName },
+      ],
+      onConfirm: async (pin) => {
+        const res = await addAgentBankAccountApi({ ...bank, pin });
+        setBankAccounts(res.data || res);
+        setNewBank({ bankName: '', accountNumber: '', accountName: '' });
+      },
+    });
   };
 
   const handleRemoveBankAccount = async (id) => {
@@ -280,6 +333,15 @@ export function AsaMariaAgentProfilePage() {
               );
             })}
           </div>
+
+          {pageNotice && (
+            <div className="flex items-start justify-between gap-3 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-medium text-amber-800">
+              <span>{pageNotice}</span>
+              <button type="button" onClick={() => setPageNotice('')} aria-label="Dismiss" className="text-amber-700 hover:text-amber-900">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
           {/* Personal Profile Tab */}
           {activeTab === 'personal' && (
@@ -560,6 +622,8 @@ export function AsaMariaAgentProfilePage() {
           </div>
         </div>
       )}
+
+      <TransactionPinModal open={!!pinRequest} onClose={() => setPinRequest(null)} {...pinRequest} />
     </div>
   );
 }

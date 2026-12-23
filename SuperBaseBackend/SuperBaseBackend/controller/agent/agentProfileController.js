@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import Agent from '../../models/auth/Agent.model.js';
+import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
 
 // Get Agent Profile
 export const getAgentProfile = async (req, res) => {
@@ -27,17 +28,29 @@ export const getAgentProfile = async (req, res) => {
 };
 
 // Update Agent Personal & Agency Details
+// Changing the phone number requires the transaction PIN. Everything else saves freely.
 export const updateAgentProfile = async (req, res) => {
   try {
-    const { name, agencyName, agentLicenseNo, phone, officeAddress, bio } = req.body;
+    const { name, agencyName, agentLicenseNo, phone, officeAddress, bio, pin } = req.body;
+    const agentId = req.user?._id || req.user?.id;
     const updates = {};
 
     if (name) updates.name = name;
     if (agencyName) updates.agencyName = agencyName;
     if (agentLicenseNo) updates.agentLicenseNo = agentLicenseNo;
-    if (phone) updates.phone = phone;
     if (officeAddress) updates.officeAddress = officeAddress;
     if (bio) updates.bio = bio;
+
+    const current = await Agent.findById(agentId).select('phone');
+    if (!current) {
+      return res.status(404).json({ success: false, message: 'Agent not found' });
+    }
+
+    const newPhone = phone ? String(phone).trim() : '';
+    if (newPhone && newPhone !== current.phone) {
+      await verifyTransactionPin(Agent, agentId, pin);
+      updates.phone = newPhone;
+    }
 
     if (req.file) {
       const b64 = Buffer.from(req.file.buffer).toString('base64');
@@ -45,7 +58,6 @@ export const updateAgentProfile = async (req, res) => {
       updates.avatar = `data:${mimeType};base64,${b64}`;
     }
 
-    const agentId = req.user?._id || req.user?.id;
     const updatedAgent = await Agent.findByIdAndUpdate(
       agentId,
       { $set: updates },
@@ -58,14 +70,15 @@ export const updateAgentProfile = async (req, res) => {
       data: updatedAgent
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return pinErrorResponse(res, error);
   }
 };
 
 // Update Escrow Authorization PIN
+// When a PIN already exists, the current PIN must be supplied. Otherwise a stolen session could reset it.
 export const updateAgentPin = async (req, res) => {
   try {
-    const { pin } = req.body;
+    const { pin, currentPin } = req.body;
     if (!pin || pin.length !== 4 || !/^\d{4}$/.test(pin)) {
       return res.status(400).json({ success: false, message: 'PIN must be exactly 4 numeric digits' });
     }
@@ -77,21 +90,34 @@ export const updateAgentPin = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Agent not found' });
     }
 
+    if (agent.transactionPin) {
+      await verifyTransactionPin(Agent, agentId, currentPin);
+    }
+
     const salt = await bcrypt.genSalt(10);
     agent.transactionPin = await bcrypt.hash(pin, salt);
     await agent.save();
 
     return res.status(200).json({ success: true, message: 'Authorization PIN updated successfully' });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return pinErrorResponse(res, error);
   }
 };
 
-// Add Agency Settlement Bank Account
+// Add Agency Settlement Bank Account (requires the transaction PIN)
 export const addAgentBankAccount = async (req, res) => {
   try {
-    const { bankName, accountNumber, accountName } = req.body;
+    const { bankName, accountNumber, accountName, pin } = req.body;
     const agentId = req.user?._id || req.user?.id;
+
+    if (!bankName?.trim() || !accountName?.trim() || !/^\d{10}$/.test(String(accountNumber || '').trim())) {
+      return res.status(400).json({
+        success: false,
+        message: 'Enter the bank name, account name and a 10-digit account number.'
+      });
+    }
+
+    await verifyTransactionPin(Agent, agentId, pin);
 
     const agent = await Agent.findById(agentId);
     const isFirstAccount = (agent.bankAccounts || []).length === 0;
@@ -99,16 +125,16 @@ export const addAgentBankAccount = async (req, res) => {
     if (!agent.bankAccounts) agent.bankAccounts = [];
 
     agent.bankAccounts.push({
-      bankName,
-      accountNumber,
-      accountName,
+      bankName: bankName.trim(),
+      accountNumber: String(accountNumber).trim(),
+      accountName: accountName.trim(),
       isPrimary: isFirstAccount
     });
 
     await agent.save();
     return res.status(201).json({ success: true, data: agent.bankAccounts });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return pinErrorResponse(res, error);
   }
 };
 

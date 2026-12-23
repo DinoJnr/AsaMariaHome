@@ -1,4 +1,5 @@
 import { BASE_URL } from '../config';
+import { readJsonOrThrow } from '../transactionPin/transactionPinApi';
 
 const getAuthHeaders = () => {
   const token = localStorage.getItem('token');
@@ -12,8 +13,7 @@ export const fetchAgentProfileApi = async () => {
   const res = await fetch(`${BASE_URL}/agents/me`, {
     headers: getAuthHeaders()
   });
-  if (!res.ok) throw new Error('Failed to fetch agent profile');
-  return res.json();
+  return readJsonOrThrow(res, 'Failed to fetch agent profile');
 };
 
 export const updateAgentProfileApi = async (formData, file) => {
@@ -38,18 +38,17 @@ export const updateAgentProfileApi = async (formData, file) => {
     headers: getAuthHeaders(),
     body: JSON.stringify(formData)
   });
-  if (!res.ok) throw new Error('Failed to update agent profile');
-  return res.json();
+  return readJsonOrThrow(res, 'Failed to update agent profile');
 };
 
-export const updateAgentPinApi = async (pin) => {
+// currentPin is required by the server when a PIN already exists
+export const updateAgentPinApi = async (pin, currentPin) => {
   const res = await fetch(`${BASE_URL}/agents/pin`, {
     method: 'PATCH',
     headers: getAuthHeaders(),
-    body: JSON.stringify({ pin })
+    body: JSON.stringify({ pin, currentPin })
   });
-  if (!res.ok) throw new Error('Failed to update PIN');
-  return res.json();
+  return readJsonOrThrow(res, 'Failed to update PIN');
 };
 
 export const addAgentBankAccountApi = async (bankData) => {
@@ -58,8 +57,7 @@ export const addAgentBankAccountApi = async (bankData) => {
     headers: getAuthHeaders(),
     body: JSON.stringify(bankData)
   });
-  if (!res.ok) throw new Error('Failed to add bank account');
-  return res.json();
+  return readJsonOrThrow(res, 'Failed to add bank account');
 };
 
 export const removeAgentBankAccountApi = async (bankId) => {
@@ -67,8 +65,7 @@ export const removeAgentBankAccountApi = async (bankId) => {
     method: 'DELETE',
     headers: getAuthHeaders()
   });
-  if (!res.ok) throw new Error('Failed to remove bank account');
-  return res.json();
+  return readJsonOrThrow(res, 'Failed to remove bank account');
 };
 
 export const updateAgentNotificationsApi = async (notifications) => {
@@ -77,6 +74,5 @@ export const updateAgentNotificationsApi = async (notifications) => {
     headers: getAuthHeaders(),
     body: JSON.stringify(notifications)
   });
-  if (!res.ok) throw new Error('Failed to update notifications');
-  return res.json();
+  return readJsonOrThrow(res, 'Failed to update notifications');
 };
