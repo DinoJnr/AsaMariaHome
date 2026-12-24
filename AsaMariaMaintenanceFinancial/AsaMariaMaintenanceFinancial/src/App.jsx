@@ -29,7 +29,7 @@ import AsamankeseConstructionFeePage from "./Component/Finance/AsamankeseConstru
 import AsamankeseCautionFeeRefundPage from "./Component/Finance/AsamankeseCautionFeeRefundPage";
 import PropertyLedgerManager from "./Component/Finance/PropertyLedgerManager";
 import FinancialPayoutHistoryManager from "./Component/Finance/FinancialPayoutHistoryManager";
-
+import { useIdleLogout } from "./hooks/useIdleLogout";
 
 function LandingRouteWrapper() {
   const navigate = useNavigate();
@@ -64,6 +64,19 @@ function DualSignInRouteWrapper() {
 }
 
 function App() {
+  const hasToken = Boolean(
+    localStorage.getItem("asamaria_partner_auth_token") ||
+      localStorage.getItem("superbase_token") ||
+      localStorage.getItem("asamariahome_token") ||
+      localStorage.getItem("token")
+  );
+
+  useIdleLogout({
+    timeoutMs: 15 * 60 * 1000,
+    loginPath: "/auth",
+    enabled: hasToken,
+  });
+
   return (
     <BrowserRouter>
       <Routes>
@@ -77,7 +90,10 @@ function App() {
             element={<AsaMariaPropertyCareDashboard />}
           />
           {/* <Route path="/requests" element={<AsaMariaMaintenanceUpdates/>} /> */}
-          <Route path="/maintenance-updates" element={<AsaMariaMaintenanceUpdates/>} />
+          <Route
+            path="/maintenance-updates"
+            element={<AsaMariaMaintenanceUpdates />}
+          />
 
           <Route path="/assign" element={<AsaMariaAssignServiceAgent />} />
           <Route path="/confirmed" element={<AsaMariaConfirmedAssignments />} />

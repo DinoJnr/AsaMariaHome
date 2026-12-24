@@ -11,12 +11,12 @@ const axiosInstance = axios.create({
 axiosInstance.interceptors.request.use(
   (config) => {
     // Primary token keys checked in order (legal_token high priority)
-    let token = 
-      localStorage.getItem('legal_token') || 
-      localStorage.getItem('asamaria_partner_auth_token') || 
-      localStorage.getItem('asamariahome_token') || 
+    let token =
+      localStorage.getItem('legal_token') ||
+      localStorage.getItem('asamaria_partner_auth_token') ||
+      localStorage.getItem('asamariahome_token') ||
       localStorage.getItem('token');
-      
+
     let userRole = null;
 
     const storedUser = localStorage.getItem('user') || localStorage.getItem('legal_user');
@@ -48,6 +48,7 @@ axiosInstance.interceptors.request.use(
   }
 );
 
+// Response Interceptor: Auto-logout & redirect on 401 (expired/invalid token)
 axiosInstance.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -58,6 +59,11 @@ axiosInstance.interceptors.response.use(
       localStorage.removeItem('asamariahome_token');
       localStorage.removeItem('token');
       localStorage.removeItem('user');
+
+      const publicPaths = ['/', '/partner/login', '/partner/register', '/forgot-password'];
+      if (!publicPaths.includes(window.location.pathname)) {
+        window.location.replace('/partner/login?expired=true');
+      }
     }
     return Promise.reject(error);
   }

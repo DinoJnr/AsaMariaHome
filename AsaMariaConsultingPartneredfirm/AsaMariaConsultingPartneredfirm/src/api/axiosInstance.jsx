@@ -51,19 +51,28 @@ axiosInstance.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
+// Response Interceptor: Auto-logout & redirect on 401 (expired/invalid token)
 axiosInstance.interceptors.response.use(
   (response) => response,
   (error) => {
-    // Only clear storage if explicitly unauthorized on an auth/profile check, not background data widgets
-    const url = error.config?.url || '';
-    if (error.response && error.response.status === 401 && url.includes('/login')) {
-      localStorage.removeItem('asamaria_partner_auth_token');
-      localStorage.removeItem('constructionPartnerToken');
-      localStorage.removeItem('partnerToken');
-      localStorage.removeItem('superbase_token');
-      localStorage.removeItem('asamariahome_token');
-      localStorage.removeItem('token');
-      localStorage.removeItem('user');
+    if (error.response && error.response.status === 401) {
+      [
+        'asamaria_partner_auth_token',
+        'constructionPartnerToken',
+        'partnerToken',
+        'superbase_token',
+        'asamariahome_token',
+        'token',
+        'asamaria_partner_user',
+        'partnerUser',
+        'user',
+        'supabase_user',
+      ].forEach((key) => localStorage.removeItem(key));
+
+      const publicPaths = ['/', '/auth', '/forgot-password'];
+      if (!publicPaths.includes(window.location.pathname)) {
+        window.location.replace('/auth?expired=true');
+      }
     }
     return Promise.reject(error);
   }

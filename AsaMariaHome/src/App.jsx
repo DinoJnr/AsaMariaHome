@@ -1,4 +1,4 @@
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Route, Routes, useNavigate } from "react-router-dom";
 import "./App.css";
 
 // Components
@@ -16,7 +16,7 @@ import { AsaMariaUserProfilePage } from "./Components/Users/AsaMariaUserProfileP
 import { AsaMariaLoginPage } from "./Components/Users/AsaMariaLoginPage";
 import { AsaMariaRegisterPage } from "./Components/Users/AsaMariaRegisterPage";
 import ForgotPasswordFlow from "./Components/forgot-password/ForgotPasswordFlow";
-import { useNavigate } from "react-router-dom";
+import { useIdleLogout } from "./hooks/useIdleLogout";
 
 function ForgotPasswordRoute() {
   const navigate = useNavigate();
@@ -45,13 +45,23 @@ import { AsaMariaHomeAgentSidebar } from "./Components/Agents/AsaMariaHomeAgentS
 import { AsaMariaActivityLedgerPage } from "./Components/Users/AsaMariaActivityLedgerPage";
 
 function App() {
+  const hasToken = Boolean(
+    localStorage.getItem("asamariahome_token") || localStorage.getItem("token")
+  );
+
+  useIdleLogout({
+    timeoutMs: 60 * 60 * 1000,
+    loginPath: "/login",
+    enabled: hasToken,
+  });
+
   return (
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<AsaMariaLoginPage />} />
         <Route path="/signup" element={<AsaMariaRegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordRoute />} />
-        
+
         {/* Layout Wrapper: User Sidebar/Navbar */}
         <Route element={<AsaMariaHomeSidebarNavbar />}>
           <Route path="/" element={<AsaMariaHome />} />

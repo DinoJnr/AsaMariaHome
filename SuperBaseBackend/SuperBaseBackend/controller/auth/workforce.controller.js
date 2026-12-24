@@ -57,7 +57,7 @@ export const registerWorkforce = async (req, res) => {
     const token = jwt.sign(
       { id: newWorker._id, role: 'SERVICE' },
       process.env.JWT_SECRET,
-      { expiresIn: '7d' }
+      { expiresIn: '1h' }
     );
 
     return res.status(201).json({
@@ -108,7 +108,7 @@ export const loginWorkforce = async (req, res) => {
     const token = jwt.sign(
       { id: worker._id, role: 'SERVICE' },
       process.env.JWT_SECRET,
-      { expiresIn: '7d' }
+      { expiresIn: '1h' }
     );
 
     return res.status(200).json({

@@ -14,6 +14,7 @@ import { AsaMariaPartnerSettlementLedger } from "./Components/ConsultingConstruc
 import { AsaMariaCompanyProfileBio } from "./Components/ConsultingConstructionFirm/AsaMariaCompanyProfileBio";
 import { AsaMariaPracticingLicensesCAC } from "./Components/ConsultingConstructionFirm/AsaMariaPracticingLicensesCAC";
 import { AsaMariaBankPayoutSettings } from "./Components/ConsultingConstructionFirm/AsaMariaBankPayoutSettings";
+import { useIdleLogout } from "./hooks/useIdleLogout";
 
 const getStoredUser = () => {
   try {
@@ -65,9 +66,13 @@ function App() {
 
   const handleLogout = () => {
     localStorage.removeItem("asamaria_partner_auth_token");
+    localStorage.removeItem("constructionPartnerToken");
+    localStorage.removeItem("partnerToken");
     localStorage.removeItem("superbase_token");
     localStorage.removeItem("asamariahome_token");
     localStorage.removeItem("token");
+    localStorage.removeItem("asamaria_partner_user");
+    localStorage.removeItem("partnerUser");
     localStorage.removeItem("user");
     localStorage.removeItem("supabase_user");
     setUser(null);
@@ -75,10 +80,19 @@ function App() {
 
   const hasToken = Boolean(
     localStorage.getItem("asamaria_partner_auth_token") ||
+      localStorage.getItem("constructionPartnerToken") ||
+      localStorage.getItem("partnerToken") ||
       localStorage.getItem("superbase_token") ||
       localStorage.getItem("asamariahome_token") ||
       localStorage.getItem("token")
   );
+
+  useIdleLogout({
+    timeoutMs: 60 * 60 * 1000,
+    loginPath: "/auth",
+    enabled: Boolean(user || hasToken),
+    onLogout: handleLogout,
+  });
 
   return (
     <BrowserRouter>

@@ -162,7 +162,7 @@ export const loginStaffWorker = async (req, res) => {
         hasAllAccess: worker.hasAllAccess,
       },
       process.env.JWT_SECRET,
-      { expiresIn: '7d' }
+      { expiresIn: '15m' }
     );
 
     return res.status(200).json({

@@ -1,4 +1,3 @@
-// middlewares/auth.middleware.js
 import jwt from "jsonwebtoken";
 import User from "../models/auth/User.model.js";
 import Agent from "../models/auth/Agent.model.js";
@@ -44,7 +43,6 @@ export const protect = async (req, res, next) => {
       token = req.headers.authorization.split(" ")[1];
       const decoded = jwt.verify(token, jwtSecret);
 
-      // Handle System Gate Master Token (requires explicit gateVerified claim)
       if (decoded.id === "system_gate_master") {
         if (decoded.role !== "SUPER_ADMIN" || decoded.gateVerified !== true) {
           return res
@@ -61,13 +59,11 @@ export const protect = async (req, res, next) => {
 
       let account = null;
 
-      // Fast path: if token specifies accountType, query only that collection
       if (decoded.accountType && MODEL_BY_TYPE[decoded.accountType]) {
         account = await MODEL_BY_TYPE[decoded.accountType]
           .findById(decoded.id)
           .select("-password");
       } else {
-        // Fallback lookup across collections for legacy tokens
         account = await SuperBaseWorker.findById(decoded.id).select("-password");
 
         if (!account) {
@@ -96,7 +92,6 @@ export const protect = async (req, res, next) => {
           .json({ success: false, message: "Account not found" });
       }
 
-      // Enforce account status immediately on every request
       const currentStatus = (account.status || account.accountStatus || "ACTIVE").toUpperCase();
       if (BLOCKED_STATUSES.includes(currentStatus)) {
         return res.status(403).json({
@@ -111,9 +106,14 @@ export const protect = async (req, res, next) => {
 
       return next();
     } catch (error) {
-      return res
-        .status(401)
-        .json({ success: false, message: "Not authorized, token failed" });
+      const isExpired = error?.name === "TokenExpiredError";
+      return res.status(401).json({
+        success: false,
+        code: isExpired ? "TOKEN_EXPIRED" : "TOKEN_INVALID",
+        message: isExpired
+          ? "Session expired. Please sign in again."
+          : "Not authorized, token failed",
+      });
     }
   }
 

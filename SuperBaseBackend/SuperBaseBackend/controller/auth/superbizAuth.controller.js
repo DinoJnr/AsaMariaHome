@@ -27,7 +27,7 @@ export const authenticateGateway = async (req, res) => {
   const token = jwt.sign(
     { id: 'system_gate_master', role: 'SUPER_ADMIN', gateVerified: true },
     secret,
-    { expiresIn: '1h' }
+    { expiresIn: '15m' }
   );
 
   res.json({ success: true, message: 'Master Passcode Authenticated', token });
@@ -110,7 +110,7 @@ export const loginSuperBizAdmin = async (req, res) => {
     const token = jwt.sign(
       { id: admin._id, role: admin.role, accountType: 'SUPER_BIZ_ADMIN' },
       secret,
-      { expiresIn: '7d' }
+      { expiresIn: '15m' }
     );
 
     return res.status(200).json({

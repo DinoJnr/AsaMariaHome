@@ -10,8 +10,19 @@ import { AsaMariaAdminBuildHomeConsultingRequests } from "./Components/AdminBuil
 import { AsaMariaAdminBuildHomeQuotationPipeline } from "./Components/AdminBuild/AsaMariaAdminBuildHomeQuotationPipeline";
 import { AsaMariaAdminBuildHomeAssignAdmin } from "./Components/AdminBuild/AsaMariaAdminBuildHomeAssignAdmin";
 import { AsaMariaAdminAssignConstructingPartners } from "./Components/AdminBuild/AsaMariaAdminAssignConstructingPartners";
+import { useIdleLogout } from "./hooks/useIdleLogout";
 
 function App() {
+  useIdleLogout({
+    timeoutMs: 15 * 60 * 1000,
+    loginPath: "/auth",
+    enabled: Boolean(
+      localStorage.getItem("superbase_token") ||
+        localStorage.getItem("staff_token") ||
+        localStorage.getItem("token")
+    ),
+  });
+
   return (
     <BrowserRouter>
       <Routes>

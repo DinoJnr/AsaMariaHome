@@ -23,9 +23,22 @@ import { AsaMariaDispatchedJobs } from "./Components/Maintenance/AsaMariaDispatc
 import { AsaMariaMaterialCollation } from "./Components/Maintenance/AsaMariaMaterialCollation";
 import { ArtisanWalletDashboard } from "./Components/Maintenance/ArtisanWalletDashboard";
 import { AsaMariaFieldworkProfile } from "./Components/Maintenance/AsaMariaFieldworkProfile";
+import { useIdleLogout } from "./hooks/useIdleLogout";
 
 function App() {
   const [count, setCount] = useState(0);
+  const hasToken = Boolean(
+    localStorage.getItem("legal_token") ||
+      localStorage.getItem("asamaria_partner_auth_token") ||
+      localStorage.getItem("asamariahome_token") ||
+      localStorage.getItem("token")
+  );
+
+  useIdleLogout({
+    timeoutMs: 60 * 60 * 1000,
+    loginPath: "/partner/login",
+    enabled: hasToken,
+  });
 
   return (
     <BrowserRouter>

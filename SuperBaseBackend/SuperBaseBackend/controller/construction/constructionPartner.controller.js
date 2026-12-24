@@ -49,7 +49,7 @@ export const registerConstructionPartner = async (req, res) => {
         accountType: 'CONSTRUCTION',
       },
       process.env.JWT_SECRET,
-      { expiresIn: '7d' }
+      { expiresIn: '1h' }
     );
 
     return res.status(201).json({
@@ -111,7 +111,7 @@ export const loginConstructionPartner = async (req, res) => {
         accountType: 'CONSTRUCTION',
       },
       process.env.JWT_SECRET,
-      { expiresIn: '7d' }
+      { expiresIn: '1h' }
     );
 
     return res.status(200).json({

@@ -45,7 +45,7 @@ axiosInstance.interceptors.request.use(
   }
 );
 
-// Response Interceptor: Auto-logout on 401
+// Response Interceptor: Auto-logout & redirect on 401 (expired/invalid token)
 axiosInstance.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -53,6 +53,15 @@ axiosInstance.interceptors.response.use(
       localStorage.removeItem('asamariahome_token');
       localStorage.removeItem('token');
       localStorage.removeItem('user');
+
+      const publicPaths = ['/', '/login', '/signup', '/forgot-password', '/about-us', '/alllisting'];
+      const isPublic =
+        publicPaths.includes(window.location.pathname) ||
+        window.location.pathname.startsWith('/listings/');
+
+      if (!isPublic) {
+        window.location.replace('/login?expired=true');
+      }
     }
     return Promise.reject(error);
   }

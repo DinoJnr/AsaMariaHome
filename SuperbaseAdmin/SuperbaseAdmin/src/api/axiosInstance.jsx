@@ -10,12 +10,12 @@ const axiosInstance = axios.create({
 
 axiosInstance.interceptors.request.use(
   (config) => {
-    let token = 
-      localStorage.getItem('superbase_token') || 
+    let token =
+      localStorage.getItem('superbase_token') ||
       localStorage.getItem('asamaria_partner_auth_token') ||
       localStorage.getItem('legal_token') ||
       localStorage.getItem('token');
-      
+
     let userRole = null;
 
     // Check user object in localStorage for fallback token and role
@@ -47,4 +47,28 @@ axiosInstance.interceptors.request.use(
     return Promise.reject(error);
   }
 );
+
+// Response Interceptor: Auto-logout & redirect on 401 (15m expired/invalid token)
+axiosInstance.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response && error.response.status === 401) {
+      [
+        'superbase_token',
+        'asamaria_partner_auth_token',
+        'legal_token',
+        'token',
+        'user',
+        'legal_user',
+      ].forEach((key) => localStorage.removeItem(key));
+
+      const publicPaths = ['/', '/superbase/login'];
+      if (!publicPaths.includes(window.location.pathname)) {
+        window.location.replace('/superbase/login?expired=true');
+      }
+    }
+    return Promise.reject(error);
+  }
+);
+
 export default axiosInstance;

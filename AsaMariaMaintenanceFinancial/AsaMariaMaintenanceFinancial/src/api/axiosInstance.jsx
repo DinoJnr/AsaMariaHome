@@ -11,12 +11,12 @@ const axiosInstance = axios.create({
 // Request Interceptor: Retrieve token & role safely from storage
 axiosInstance.interceptors.request.use(
   (config) => {
-    let token = 
-      localStorage.getItem('asamaria_partner_auth_token') || 
-      localStorage.getItem('superbase_token') || 
-      localStorage.getItem('asamariahome_token') || 
+    let token =
+      localStorage.getItem('asamaria_partner_auth_token') ||
+      localStorage.getItem('superbase_token') ||
+      localStorage.getItem('asamariahome_token') ||
       localStorage.getItem('token');
-      
+
     let userRole = null;
 
     // Retrieve user object fallback
@@ -49,7 +49,7 @@ axiosInstance.interceptors.request.use(
   }
 );
 
-// Response Interceptor: Auto-logout on 401
+// Response Interceptor: Auto-logout & redirect on 401 (15m expired/invalid token)
 axiosInstance.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -59,6 +59,11 @@ axiosInstance.interceptors.response.use(
       localStorage.removeItem('asamariahome_token');
       localStorage.removeItem('token');
       localStorage.removeItem('user');
+
+      const publicPaths = ['/', '/auth'];
+      if (!publicPaths.includes(window.location.pathname)) {
+        window.location.replace('/auth?expired=true');
+      }
     }
     return Promise.reject(error);
   }

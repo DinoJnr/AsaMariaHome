@@ -20,9 +20,22 @@ import SuperBaseStaffPartners from './Components/superbase/SuperBaseStaffPartner
 import SuperBaseAccessControl from './Components/superbase/SuperBaseAccessControl.jsx'
 import SuperBaseProfile from './Components/superbase/SuperBaseProfile.jsx'
 import SuperBaseSettings from './Components/superbase/SuperBaseSettings.jsx'
+import { useIdleLogout } from "./hooks/useIdleLogout";
 
 function App() {
   const [count, setCount] = useState(0)
+  const hasToken = Boolean(
+    localStorage.getItem('superbase_token') ||
+      localStorage.getItem('asamaria_partner_auth_token') ||
+      localStorage.getItem('legal_token') ||
+      localStorage.getItem('token')
+  )
+
+  useIdleLogout({
+    timeoutMs: 15 * 60 * 1000,
+    loginPath: "/superbase/login",
+    enabled: hasToken,
+  })
 
   return (
     <>

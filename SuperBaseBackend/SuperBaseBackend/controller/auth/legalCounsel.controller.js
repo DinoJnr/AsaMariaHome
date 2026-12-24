@@ -7,7 +7,6 @@ export const registerLegal = async (req, res) => {
   try {
     const { name, email, phone, password, legalRollNumber, acceptTerms } = req.body;
 
-    // Validate input fields
     if (!name || !email || !phone || !password || !legalRollNumber) {
       return res.status(400).json({ message: 'All fields are required.' });
     }
@@ -16,23 +15,19 @@ export const registerLegal = async (req, res) => {
       return res.status(400).json({ message: 'You must accept the terms and conditions.' });
     }
 
-    // Check if legal counsel email already exists
     const existingEmail = await LegalCounsel.findOne({ email });
     if (existingEmail) {
       return res.status(400).json({ message: 'A legal counsel account with this email already exists.' });
     }
 
-    // Check if SCN roll number already exists
     const existingRoll = await LegalCounsel.findOne({ legalRollNumber });
     if (existingRoll) {
       return res.status(400).json({ message: 'An account with this SCN Roll Number already exists.' });
     }
 
-    // Hash password
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(password, salt);
 
-    // Create new Legal Counsel document
     const newLegal = await LegalCounsel.create({
       name,
       email,
@@ -42,11 +37,10 @@ export const registerLegal = async (req, res) => {
       role: 'LEGAL',
     });
 
-    // Generate JWT token
     const token = jwt.sign(
       { id: newLegal._id, role: 'LEGAL' },
       process.env.JWT_SECRET,
-      { expiresIn: '7d' }
+      { expiresIn: '1h' }
     );
 
     return res.status(201).json({
@@ -88,7 +82,7 @@ export const loginLegal = async (req, res) => {
     const token = jwt.sign(
       { id: legal._id, role: 'LEGAL' },
       process.env.JWT_SECRET,
-      { expiresIn: '7d' }
+      { expiresIn: '1h' }
     );
 
     return res.status(200).json({

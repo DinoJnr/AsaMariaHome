@@ -7,7 +7,6 @@ export const registerUser = async (req, res) => {
   try {
     const { name, email, phone, password, acceptTerms } = req.body;
 
-    // Validate input fields
     if (!name || !email || !phone || !password) {
       return res.status(400).json({ message: 'All fields are required.' });
     }
@@ -16,17 +15,14 @@ export const registerUser = async (req, res) => {
       return res.status(400).json({ message: 'You must accept the terms and conditions.' });
     }
 
-    // Check if user already exists
     const existingUser = await User.findOne({ email });
     if (existingUser) {
       return res.status(400).json({ message: 'An account with this email already exists.' });
     }
 
-    // Hash password
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(password, salt);
 
-    // Create new User
     const newUser = await User.create({
       name,
       email,
@@ -35,11 +31,10 @@ export const registerUser = async (req, res) => {
       acceptTerms,
     });
 
-    // Generate JWT token
     const token = jwt.sign(
       { id: newUser._id, role: 'USER' },
       process.env.JWT_SECRET,
-      { expiresIn: '7d' }
+      { expiresIn: '1h' }
     );
 
     return res.status(201).json({
@@ -80,7 +75,7 @@ export const loginUser = async (req, res) => {
     const token = jwt.sign(
       { id: user._id, role: 'USER' },
       process.env.JWT_SECRET,
-      { expiresIn: '7d' }
+      { expiresIn: '1h' }
     );
 
     return res.status(200).json({

@@ -40,9 +40,13 @@ export const protectConstructionPartner = async (req, res, next) => {
     req.partner = partner;
     next();
   } catch (error) {
+    const isExpired = error?.name === 'TokenExpiredError';
     return res.status(401).json({
       success: false,
-      message: 'Invalid or expired partner token.',
+      code: isExpired ? 'TOKEN_EXPIRED' : 'TOKEN_INVALID',
+      message: isExpired
+        ? 'Partner session expired. Please sign in again.'
+        : 'Invalid or expired partner token.',
     });
   }
 };
