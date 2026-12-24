@@ -1,5 +1,12 @@
 import mongoose from 'mongoose';
 
+const legalBankAccountSchema = new mongoose.Schema({
+  bankName: { type: String, required: true, trim: true },
+  accountNumber: { type: String, required: true, trim: true },
+  accountName: { type: String, required: true, trim: true },
+  isPrimary: { type: Boolean, default: false },
+});
+
 const legalCounselSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true },
@@ -11,6 +18,13 @@ const legalCounselSchema = new mongoose.Schema(
     avatar: { type: String, default: '' }, // Profile Picture URL
     isVerified: { type: Boolean, default: false },
     status: { type: String, enum: ['Pending', 'Active', 'Suspended'], default: 'Pending' },
+
+    // Transaction PIN & Multi-Account Settlement
+    transactionPin: { type: String, select: false, default: null },
+    bankAccounts: { type: [legalBankAccountSchema], default: [] },
+    bankName: { type: String, trim: true, default: '' },
+    accountNumber: { type: String, trim: true, default: '' },
+    accountName: { type: String, trim: true, default: '' },
 
     firmName: { type: String, trim: true, default: '' },
     specialties: [{ type: String, enum: ['rentals', 'sales', 'commercial', 'general'] }],

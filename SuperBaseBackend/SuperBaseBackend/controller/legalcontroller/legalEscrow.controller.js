@@ -1,3 +1,4 @@
+import bcrypt from 'bcryptjs';
 import { LegalWithdrawal } from '../../models/legalmodel/LegalWithdrawal.model.js';
 import { Directive } from '../../models/legalmodel/Directive.model.js';
 import { LegalCounsel } from '../../models/auth/LegalCounsel.model.js';
@@ -8,15 +9,14 @@ import { HttpError } from '../../utils/error.js';
 export const getLegalPayoutOverview = async (req, res) => {
   const counselId = req.user._id;
 
-  // 1. Fetch all directives assigned to counsel
-  const directives = await Directive.find({ counsel: counselId }).lean();
+  const [counselDoc, directives, withdrawals] = await Promise.all([
+    LegalCounsel.findById(counselId).select('-password'),
+    Directive.find({ counsel: counselId }).lean(),
+    LegalWithdrawal.find({ counsel: counselId }).sort({ createdAt: -1 }).lean(),
+  ]);
 
-  // 2. Compute completed legal jobs and total earned fees
   const completedDirectives = directives.filter((d) => d.status === 'COMPLETED');
   const activeDirectives = directives.filter((d) => d.status === 'IN_PROGRESS');
-
-  const completedLegalJobs = completedDirectives.length;
-  const activeEscrowJobs = activeDirectives.length;
 
   let totalEarned = 0;
   completedDirectives.forEach((d) => {
@@ -27,23 +27,16 @@ export const getLegalPayoutOverview = async (req, res) => {
     }
   });
 
-  // 3. Fetch all withdrawal requests for this counsel
-  const withdrawals = await LegalWithdrawal.find({ counsel: counselId }).sort({ createdAt: -1 }).lean();
-
   let totalWithdrawn = 0;
   let pendingAdminApproval = 0;
 
   withdrawals.forEach((w) => {
-    if (w.status === 'APPROVED_PAID') {
-      totalWithdrawn += w.amount;
-    } else if (w.status === 'AWAITING_ADMIN_APPROVAL') {
-      pendingAdminApproval += w.amount;
-    }
+    if (w.status === 'APPROVED_PAID') totalWithdrawn += w.amount;
+    else if (w.status === 'AWAITING_ADMIN_APPROVAL') pendingAdminApproval += w.amount;
   });
 
   const availableForWithdrawal = Math.max(0, totalEarned - totalWithdrawn - pendingAdminApproval);
 
-  // Sync PartnerFinanceWallet balance with earned directives if wallet exists
   await PartnerFinanceWallet.findOneAndUpdate(
     { partnerId: counselId },
     {
@@ -56,12 +49,12 @@ export const getLegalPayoutOverview = async (req, res) => {
     { upsert: true }
   );
 
-  // 4. Format jobs list for table
   const legalJobs = directives.map((d) => {
     const isCompleted = d.status === 'COMPLETED';
-    let feeInterest = 0;
-    if (d.feeOffer?.type === 'FLAT') feeInterest = d.feeOffer.flatAmount || 0;
-    else feeInterest = d.feeOffer?.firmAmount || 0;
+    const feeInterest =
+      d.feeOffer?.type === 'FLAT'
+        ? d.feeOffer.flatAmount || 0
+        : d.feeOffer?.firmAmount || 0;
 
     return {
       jobId: d.directiveId || d._id,
@@ -70,11 +63,12 @@ export const getLegalPayoutOverview = async (req, res) => {
       legalFeeInterest: `₦${Number(feeInterest).toLocaleString('en-NG')}`,
       jobStatus: d.status,
       payoutStatus: isCompleted ? 'AVAILABLE' : 'LOCKED',
-      completionDate: d.deliveredAt ? new Date(d.deliveredAt).toLocaleDateString('en-NG') : 'In Progress',
+      completionDate: d.deliveredAt
+        ? new Date(d.deliveredAt).toLocaleDateString('en-NG')
+        : 'In Progress',
     };
   });
 
-  // 5. Format withdrawal logs
   const payoutRequests = withdrawals.map((w) => ({
     requestId: w.requestId,
     amount: `₦${Number(w.amount).toLocaleString('en-NG')}`,
@@ -84,6 +78,21 @@ export const getLegalPayoutOverview = async (req, res) => {
     note: w.note,
   }));
 
+  const savedBanks =
+    Array.isArray(counselDoc?.bankAccounts) && counselDoc.bankAccounts.length > 0
+      ? counselDoc.bankAccounts
+      : counselDoc?.bankName && counselDoc?.accountNumber
+      ? [
+          {
+            _id: 'primary-legal-bank',
+            bankName: counselDoc.bankName,
+            accountNumber: counselDoc.accountNumber,
+            accountName: counselDoc.accountName || counselDoc.name || '',
+            isPrimary: true,
+          },
+        ]
+      : [];
+
   res.json({
     success: true,
     data: {
@@ -92,9 +101,10 @@ export const getLegalPayoutOverview = async (req, res) => {
         availableForWithdrawal: `₦${availableForWithdrawal.toLocaleString('en-NG')}`,
         pendingAdminApproval: `₦${pendingAdminApproval.toLocaleString('en-NG')}`,
         totalWithdrawn: `₦${totalWithdrawn.toLocaleString('en-NG')}`,
-        completedLegalJobs,
-        activeEscrowJobs,
+        completedLegalJobs: completedDirectives.length,
+        activeEscrowJobs: activeDirectives.length,
       },
+      bankAccounts: savedBanks,
       legalJobs,
       payoutRequests,
     },
@@ -104,7 +114,7 @@ export const getLegalPayoutOverview = async (req, res) => {
 // POST /escrow/legal/withdraw
 export const requestLegalWithdrawal = async (req, res) => {
   const counselId = req.user._id;
-  const { amount, bankName, accountNumber, accountName } = req.body;
+  const { amount, bankName, accountNumber, accountName, pin } = req.body;
 
   const numericAmount = Number(amount);
   if (!numericAmount || numericAmount <= 0) {
@@ -115,12 +125,24 @@ export const requestLegalWithdrawal = async (req, res) => {
     throw new HttpError(400, 'Bank name, account number, and account name are required.');
   }
 
-  const counselDoc = await LegalCounsel.findById(counselId);
+  const counselDoc = await LegalCounsel.findById(counselId).select('+transactionPin');
   if (!counselDoc) {
     throw new HttpError(404, 'Legal counsel profile not found.');
   }
 
-  // Check available balance
+  if (!counselDoc.transactionPin) {
+    throw new HttpError(400, 'Please set your transaction PIN first in Account & Security Center.');
+  }
+
+  if (!pin) {
+    throw new HttpError(400, 'Transaction PIN is required to authorize withdrawal.');
+  }
+
+  const isMatch = await bcrypt.compare(String(pin), counselDoc.transactionPin);
+  if (!isMatch) {
+    throw new HttpError(401, 'Incorrect transaction PIN.');
+  }
+
   const directives = await Directive.find({ counsel: counselId, status: 'COMPLETED' }).lean();
   let totalEarned = 0;
   directives.forEach((d) => {
@@ -143,7 +165,6 @@ export const requestLegalWithdrawal = async (req, res) => {
 
   const requestId = `REQ-LEG-${Math.floor(1000 + Math.random() * 9000)}`;
 
-  // 1. Save LegalWithdrawal record
   const withdrawal = await LegalWithdrawal.create({
     counsel: counselId,
     requestId,
@@ -152,7 +173,6 @@ export const requestLegalWithdrawal = async (req, res) => {
     status: 'AWAITING_ADMIN_APPROVAL',
   });
 
-  // 2. Update PartnerFinanceWallet bank details
   await PartnerFinanceWallet.findOneAndUpdate(
     { partnerId: counselId },
     {
@@ -167,7 +187,6 @@ export const requestLegalWithdrawal = async (req, res) => {
     { upsert: true }
   );
 
-  // 3. Route directly to Finance Portal Queue (FinancePayoutRequest)
   await FinancePayoutRequest.create({
     requestId,
     streamId: 'legal-fee',

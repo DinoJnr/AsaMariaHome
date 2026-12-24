@@ -59,12 +59,13 @@ export function AsaMariaFieldworkWorkerLayout() {
       );
 
       const fullName = w.name || 'Field Specialist';
-      const initials = fullName
-        .split(' ')
-        .filter(Boolean)
-        .slice(0, 2)
-        .map((n) => n[0].toUpperCase())
-        .join('') || 'FS';
+      const initials =
+        fullName
+          .split(' ')
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((n) => n[0].toUpperCase())
+          .join('') || 'FS';
 
       if (w.dutyStatus) {
         setWorkerStatus(w.dutyStatus);
@@ -78,8 +79,7 @@ export function AsaMariaFieldworkWorkerLayout() {
         availableBalance: wallet.availableBalance || 0,
         activeJobsCount: activeJobs.length,
         pendingAlertsCount: pendingDecisionJobs.length,
-        activeSiteAddress:
-          activeJobs[0]?.propertyAddress || 'No active site assignment',
+        activeSiteAddress: activeJobs[0]?.propertyAddress || 'No active site assignment',
         activeJobTicket: activeJobs[0] || null,
       });
     } catch (err) {
@@ -109,10 +109,10 @@ export function AsaMariaFieldworkWorkerLayout() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('workerToken');
-    localStorage.removeItem('user');
-    navigate('/login');
+    localStorage.clear();
+    sessionStorage.clear();
+    setIsMobileMenuOpen(false);
+    navigate('/partner/login', { replace: true });
   };
 
   const navItems = [
@@ -131,7 +131,7 @@ export function AsaMariaFieldworkWorkerLayout() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-amber-500 selection:text-slate-950">
       {/* =========================================================================
-          PART 1: TOP NAVBAR (Logo, Worker Duty Status, Wallet Readout, Notifications)
+          PART 1: TOP NAVBAR (Logo, Duty Status, Wallet, Notifications, Sign Out)
          ========================================================================= */}
       <header className="sticky top-0 z-40 bg-slate-900 border-b border-slate-800 px-4 sm:px-6 py-3 flex items-center justify-between shadow-lg">
         <div className="flex items-center gap-3">
@@ -260,6 +260,17 @@ export function AsaMariaFieldworkWorkerLayout() {
               </div>
             )}
           </div>
+
+          {/* Visible Sign Out Button in Top Navbar */}
+          <button
+            type="button"
+            onClick={handleLogout}
+            title="Sign Out"
+            className="px-3 py-2 bg-slate-950 hover:bg-rose-500/10 text-slate-300 hover:text-rose-400 border border-slate-800 hover:border-rose-500/30 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span className="hidden sm:inline">Sign Out</span>
+          </button>
         </div>
       </header>
 
@@ -327,7 +338,7 @@ export function AsaMariaFieldworkWorkerLayout() {
           <button
             type="button"
             onClick={handleLogout}
-            className="w-full flex items-center justify-center gap-2 py-2 px-3 bg-slate-950 hover:bg-slate-800 text-slate-400 hover:text-rose-400 border border-slate-800 rounded-xl text-xs font-semibold transition-colors"
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-slate-950 hover:bg-rose-500/10 text-slate-400 hover:text-rose-400 border border-slate-800 hover:border-rose-500/30 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Sign Out</span>
@@ -381,7 +392,7 @@ export function AsaMariaFieldworkWorkerLayout() {
               <button
                 type="button"
                 onClick={handleLogout}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-slate-950 text-rose-400 border border-slate-800 rounded-xl text-xs font-semibold"
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-slate-950 text-rose-400 border border-slate-800 rounded-xl text-xs font-semibold cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Sign Out</span>

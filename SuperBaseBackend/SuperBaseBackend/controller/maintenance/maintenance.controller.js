@@ -12,6 +12,7 @@ import {
   OutwardTransaction,
 } from '../../models/finance/FinanceLedger.model.js';
 import { uploadBufferToCloudinary, uploadMultipleBuffers } from '../../utils/cloudinaryUpload.js';
+import bcrypt from 'bcryptjs';
 
 const TRADE_PREFIX = {
   plumbing: 'PLM',
@@ -504,8 +505,13 @@ export const adminCompleteAndAutoPayWorkmanship = async (req, res, next) => {
 export const getWorkerPortalOverview = async (req, res, next) => {
   try {
     const workerId = req.user._id;
-    const worker = await Workforce.findById(workerId).select('-password');
+    const worker = await Workforce.findById(workerId).select('-password +transactionPin');
     if (!worker) return res.status(404).json({ success: false, message: 'Specialist not found.' });
+
+    const hasPin = Boolean(worker.transactionPin);
+    const workerObj = worker.toObject();
+    delete workerObj.transactionPin;
+    workerObj.hasPin = hasPin;
 
     const [wallet, jobs, payoutRequests] = await Promise.all([
       getOrCreateWorkforceWallet(worker),
@@ -533,7 +539,7 @@ export const getWorkerPortalOverview = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      worker,
+      worker: workerObj,
       wallet: {
         availableBalance: wallet.availableBalance || 0,
         pendingWorkmanship,
@@ -550,7 +556,6 @@ export const getWorkerPortalOverview = async (req, res, next) => {
     next(error);
   }
 };
-
 /**
  * PATCH /maintenance/worker/jobs/:id/decision
  * Specialist accepts or rejects a dispatched work directive.
@@ -756,13 +761,45 @@ export const workerSubmitCompletionProof = async (req, res, next) => {
  * Specialist requests a withdrawal from PartnerFinanceWallet -> creates FinancePayoutRequest.
  * Balance is deducted ONCE by Finance when marking the request PAID (avoids double-deduction).
  */
+/**
+ * POST /maintenance/worker/wallet/withdraw
+ * Specialist requests a withdrawal from PartnerFinanceWallet -> creates FinancePayoutRequest.
+ * Protected by the artisan's 4-digit transactionPin.
+ */
 export const workerRequestWithdrawal = async (req, res, next) => {
   try {
     const amount = Number(req.body.amount);
-    const { bankName, accountNumber, accountName } = req.body;
+    const { bankName, accountNumber, accountName, pin } = req.body;
 
     if (!amount || amount <= 0) {
       return res.status(400).json({ success: false, message: 'Enter a valid withdrawal amount.' });
+    }
+
+    const worker = await Workforce.findById(req.user._id).select('+transactionPin');
+    if (!worker) {
+      return res.status(404).json({ success: false, message: 'Specialist not found.' });
+    }
+
+    if (!worker.transactionPin) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please set your transaction PIN first in your Profile → Security & Access tab.',
+      });
+    }
+
+    if (!pin) {
+      return res.status(400).json({
+        success: false,
+        message: 'Transaction PIN is required to authorize withdrawal.',
+      });
+    }
+
+    const isMatch = await bcrypt.compare(String(pin), worker.transactionPin);
+    if (!isMatch) {
+      return res.status(401).json({
+        success: false,
+        message: 'Incorrect transaction PIN.',
+      });
     }
 
     const wallet = await getOrCreateWorkforceWallet(req.user);
@@ -809,7 +846,6 @@ export const workerRequestWithdrawal = async (req, res, next) => {
     next(error);
   }
 };
-
 /**
  * PATCH /maintenance/worker/profile
  * Updates specialist company details, multi-trade credentials, and uploads certificates/ID to Cloudinary.

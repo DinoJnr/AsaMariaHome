@@ -16,6 +16,7 @@ import {
   getWorkerPortalOverviewApi,
   workerRequestWithdrawalApi,
 } from '../../api/maintenance/maintenance.api';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal';
 
 export function ArtisanWalletDashboard() {
   const [balances, setBalances] = useState({
@@ -27,11 +28,9 @@ export function ArtisanWalletDashboard() {
 
   const [isWithdrawOpen, setIsWithdrawOpen] = useState(false);
   const [withdrawAmount, setWithdrawAmount] = useState('');
-  const [bankInfo, setBankInfo] = useState({
-    bankName: 'GTBank',
-    accountNumber: '',
-    accountName: '',
-  });
+  const [bankAccounts, setBankAccounts] = useState([]);
+  const [selectedBankId, setSelectedBankId] = useState('');
+  const [pinRequest, setPinRequest] = useState(null);
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -40,6 +39,7 @@ export function ArtisanWalletDashboard() {
       setLoading(true);
       const res = await getWorkerPortalOverviewApi();
       const w = res.wallet || {};
+      const worker = res.worker || {};
       const jobs = res.jobs || [];
       const payoutReqs = res.payoutRequests || [];
 
@@ -54,11 +54,24 @@ export function ArtisanWalletDashboard() {
         completedJobsCount: w.completedJobsCount || 0,
       });
 
-      setBankInfo({
-        bankName: w.bankName || 'GTBank',
-        accountNumber: w.accountNumber || '',
-        accountName: w.accountName || res.worker?.name || '',
-      });
+      const savedBanks =
+        Array.isArray(worker.bankAccounts) && worker.bankAccounts.length > 0
+          ? worker.bankAccounts
+          : w.bankName && w.accountNumber
+          ? [
+              {
+                _id: 'primary-wallet-bank',
+                bankName: w.bankName,
+                accountNumber: w.accountNumber,
+                accountName: w.accountName || worker.name || '',
+                isPrimary: true,
+              },
+            ]
+          : [];
+
+      setBankAccounts(savedBanks);
+      const preferred = savedBanks.find((b) => b.isPrimary) || savedBanks[0];
+      setSelectedBankId(preferred ? String(preferred._id) : '');
 
       const payouts = jobs
         .filter((j) => (j.netWorkmanship || 0) > 0)
@@ -96,7 +109,7 @@ export function ArtisanWalletDashboard() {
     loadWallet();
   }, []);
 
-  const handleWithdrawSubmit = async (e) => {
+  const handleWithdrawSubmit = (e) => {
     e.preventDefault();
     const amountNum = parseFloat(withdrawAmount);
 
@@ -105,19 +118,34 @@ export function ArtisanWalletDashboard() {
       return;
     }
 
-    try {
-      await workerRequestWithdrawalApi({
-        amount: amountNum,
-        bankName: bankInfo.bankName,
-        accountNumber: bankInfo.accountNumber,
-        accountName: bankInfo.accountName,
-      });
-      setIsWithdrawOpen(false);
-      setWithdrawAmount('');
-      await loadWallet();
-    } catch (err) {
-      alert(err.response?.data?.message || 'Withdrawal request failed.');
+    const selectedBank = bankAccounts.find((b) => String(b._id) === selectedBankId);
+    if (!selectedBank) {
+      alert('Please select a settlement bank account.');
+      return;
     }
+
+    setPinRequest({
+      title: 'Confirm withdrawal request',
+      description: 'Enter your 4-digit transaction PIN to send this request to Finance.',
+      details: [
+        { label: 'Amount', value: `₦${amountNum.toLocaleString()}` },
+        { label: 'Bank', value: selectedBank.bankName },
+        { label: 'Account', value: `•••• ${String(selectedBank.accountNumber).slice(-4)}` },
+        { label: 'Name', value: selectedBank.accountName },
+      ],
+      onConfirm: async (pin) => {
+        await workerRequestWithdrawalApi({
+          amount: amountNum,
+          bankName: selectedBank.bankName,
+          accountNumber: selectedBank.accountNumber,
+          accountName: selectedBank.accountName,
+          pin,
+        });
+        setIsWithdrawOpen(false);
+        setWithdrawAmount('');
+        await loadWallet();
+      },
+    });
   };
 
   return (
@@ -319,31 +347,64 @@ export function ArtisanWalletDashboard() {
             </div>
 
             <form onSubmit={handleWithdrawSubmit} className="space-y-4">
-              <div>
-                <label className="text-[10px] font-mono text-slate-400 uppercase font-bold block mb-1">
-                  Bank Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={bankInfo.bankName}
-                  onChange={(e) => setBankInfo({ ...bankInfo, bankName: e.target.value })}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-mono uppercase text-slate-400 font-bold">
+                    Pay to
+                  </span>
+                  <Building2 className="w-3.5 h-3.5 text-slate-500" />
+                </div>
 
-              <div>
-                <label className="text-[10px] font-mono text-slate-400 uppercase font-bold block mb-1">
-                  Account Number
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={bankInfo.accountNumber}
-                  onChange={(e) => setBankInfo({ ...bankInfo, accountNumber: e.target.value })}
-                  placeholder="0123456789"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs font-mono text-white focus:outline-none focus:border-amber-500"
-                />
+                {bankAccounts.length === 0 ? (
+                  <p className="p-3 bg-slate-950 border border-slate-800 rounded-xl text-xs text-amber-400 font-medium leading-relaxed">
+                    No bank account linked yet. Add one in your profile under Settlement Accounts, then come back to withdraw.
+                  </p>
+                ) : (
+                  <div
+                    role="radiogroup"
+                    aria-label="Settlement bank account"
+                    className="space-y-2 max-h-48 overflow-y-auto"
+                  >
+                    {bankAccounts.map((acc) => {
+                      const selected = selectedBankId === String(acc._id);
+                      return (
+                        <button
+                          key={acc._id}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          onClick={() => setSelectedBankId(String(acc._id))}
+                          className={`w-full text-left p-3 rounded-xl border flex items-center justify-between gap-3 transition-colors ${
+                            selected
+                              ? 'bg-emerald-500/10 border-emerald-500/40'
+                              : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-200 flex items-center gap-2">
+                              <span>
+                                {acc.bankName} •••• {String(acc.accountNumber).slice(-4)}
+                              </span>
+                              {acc.isPrimary && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-slate-800 text-[10px] font-semibold text-slate-300">
+                                  Primary
+                                </span>
+                              )}
+                            </p>
+                            <p className="text-[10px] text-slate-400 truncate">{acc.accountName}</p>
+                          </div>
+                          <span
+                            className={`w-4 h-4 rounded-full border shrink-0 flex items-center justify-center ${
+                              selected ? 'border-emerald-400' : 'border-slate-600'
+                            }`}
+                          >
+                            {selected && <span className="w-2 h-2 rounded-full bg-emerald-400" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div>
@@ -385,7 +446,8 @@ export function ArtisanWalletDashboard() {
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs rounded-xl shadow-lg transition-all"
+                  disabled={bankAccounts.length === 0 || balances.available <= 0}
+                  className="flex-1 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-extrabold text-xs rounded-xl shadow-lg transition-all"
                 >
                   Confirm Withdrawal
                 </button>
@@ -394,6 +456,13 @@ export function ArtisanWalletDashboard() {
           </div>
         </div>
       )}
+
+      <TransactionPinModal
+        variant="dark"
+        open={!!pinRequest}
+        onClose={() => setPinRequest(null)}
+        {...pinRequest}
+      />
     </div>
   );
 }

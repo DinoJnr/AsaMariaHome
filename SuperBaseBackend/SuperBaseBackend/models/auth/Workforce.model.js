@@ -15,12 +15,23 @@ const tradeCredentialSchema = new mongoose.Schema(
   { _id: true }
 );
 
+const bankAccountSchema = new mongoose.Schema(
+  {
+    bankName: { type: String, required: true, trim: true },
+    accountNumber: { type: String, required: true, trim: true },
+    accountName: { type: String, required: true, trim: true },
+    isPrimary: { type: Boolean, default: false },
+  },
+  { _id: true, timestamps: true }
+);
+
 const workforceSchema = new mongoose.Schema(
   {
     name: { type: String, required: [true, 'Full name is required'], trim: true },
     email: { type: String, required: [true, 'Email is required'], unique: true, lowercase: true, trim: true },
     phone: { type: String, required: [true, 'Phone number is required'], trim: true },
     password: { type: String, required: [true, 'Password is required'] },
+    transactionPin: { type: String, default: null, select: false },
     serviceCategory: { type: String, required: [true, 'Service category is required'] },
     tradeKey: { type: String, default: 'general', lowercase: true, trim: true },
     companyName: { type: String, default: '' },
@@ -38,6 +49,7 @@ const workforceSchema = new mongoose.Schema(
     bankName: { type: String, default: '' },
     accountNumber: { type: String, default: '' },
     accountName: { type: String, default: '' },
+    bankAccounts: { type: [bankAccountSchema], default: [] },
     role: { type: String, default: 'SERVICE' },
     isVerified: { type: Boolean, default: false },
     status: {

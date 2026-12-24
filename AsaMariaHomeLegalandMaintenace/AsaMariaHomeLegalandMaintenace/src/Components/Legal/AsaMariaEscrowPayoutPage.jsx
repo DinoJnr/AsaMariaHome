@@ -1,36 +1,37 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  Wallet, 
-  ArrowUpRight, 
-  Clock, 
-  CheckCircle2, 
-  AlertCircle, 
-  Scale, 
-  Search, 
-  X, 
+import {
+  Wallet,
+  ArrowUpRight,
+  Clock,
+  CheckCircle2,
+  AlertCircle,
+  Scale,
+  Search,
+  X,
   Landmark,
   Briefcase,
   ShieldCheck,
   FileText,
-  Loader2
+  Loader2,
+  Building2,
 } from 'lucide-react';
 import { getLegalPayoutOverviewApi, requestLegalWithdrawalApi } from '../../api/legal/Assignlegalapi';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal';
 
 export function AsaMariaEscrowPayoutPage() {
   const [activeTab, setActiveTab] = useState('overview');
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  
+
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState('');
 
   // Withdrawal Form State
   const [withdrawAmount, setWithdrawAmount] = useState('');
-  const [bankName, setBankName] = useState('');
-  const [accountNumber, setAccountNumber] = useState('');
-  const [accountName, setAccountName] = useState('');
+  const [bankAccounts, setBankAccounts] = useState([]);
+  const [selectedBankId, setSelectedBankId] = useState('');
+  const [pinRequest, setPinRequest] = useState(null);
   const [requestSubmitted, setRequestSubmitted] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const [availableBalanceRaw, setAvailableBalanceRaw] = useState(0);
@@ -40,7 +41,7 @@ export function AsaMariaEscrowPayoutPage() {
     pendingAdminApproval: '₦0',
     totalWithdrawn: '₦0',
     completedLegalJobs: 0,
-    activeEscrowJobs: 0
+    activeEscrowJobs: 0,
   });
 
   const [legalJobs, setLegalJobs] = useState([]);
@@ -58,25 +59,31 @@ export function AsaMariaEscrowPayoutPage() {
         setAvailableBalanceRaw(data.metrics?.availableForWithdrawalRaw || 0);
         setLegalJobs(data.legalJobs || []);
         setPayoutRequests(data.payoutRequests || []);
+
+        const savedBanks = data.bankAccounts || [];
+        setBankAccounts(savedBanks);
+        const preferred = savedBanks.find((b) => b.isPrimary) || savedBanks[0];
+        setSelectedBankId(preferred ? String(preferred._id) : '');
       }
     } catch (err) {
       setPageError(err?.response?.data?.message || 'Could not fetch payout overview.');
-    }finally {
-  setLoading(false);
-}
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
     loadData();
   }, []);
 
-  const filteredJobs = legalJobs.filter((job) =>
-    (job.caseTitle || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-    (job.clientName || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-    (job.jobId || '').toLowerCase().includes(searchQuery.toLowerCase())
+  const filteredJobs = legalJobs.filter(
+    (job) =>
+      (job.caseTitle || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (job.clientName || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (job.jobId || '').toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  const handleWithdrawRequestSubmit = async (e) => {
+  const handleWithdrawRequestSubmit = (e) => {
     e.preventDefault();
     setErrorMsg('');
 
@@ -88,33 +95,47 @@ export function AsaMariaEscrowPayoutPage() {
     }
 
     if (numericAmount > availableBalanceRaw) {
-      setErrorMsg(`Cannot request more than available balance (₦${availableBalanceRaw.toLocaleString('en-NG')}).`);
+      setErrorMsg(
+        `Cannot request more than available balance (₦${availableBalanceRaw.toLocaleString('en-NG')}).`
+      );
       return;
     }
 
-    try {
-      setSubmitting(true);
-      await requestLegalWithdrawalApi({
-        amount: numericAmount,
-        bankName,
-        accountNumber,
-        accountName,
-      });
-
-      setRequestSubmitted(true);
-      await loadData();
-
-      setTimeout(() => {
-        setRequestSubmitted(false);
-        setShowWithdrawModal(false);
-        setWithdrawAmount('');
-        setErrorMsg('');
-      }, 2000);
-    } catch (err) {
-      setErrorMsg(err?.response?.data?.message || 'Failed to submit withdrawal request.');
-    } finally {
-      setSubmitting(false);
+    const selectedBank = bankAccounts.find((b) => String(b._id) === selectedBankId);
+    if (!selectedBank) {
+      setErrorMsg('Please select a receiving settlement bank account.');
+      return;
     }
+
+    setPinRequest({
+      title: 'Confirm legal payout request',
+      description: 'Enter your 4-digit transaction PIN to route this request to Finance.',
+      details: [
+        { label: 'Amount', value: `₦${numericAmount.toLocaleString('en-NG')}` },
+        { label: 'Bank', value: selectedBank.bankName },
+        { label: 'Account', value: `•••• ${String(selectedBank.accountNumber).slice(-4)}` },
+        { label: 'Name', value: selectedBank.accountName },
+      ],
+      onConfirm: async (pin) => {
+        await requestLegalWithdrawalApi({
+          amount: numericAmount,
+          bankName: selectedBank.bankName,
+          accountNumber: selectedBank.accountNumber,
+          accountName: selectedBank.accountName,
+          pin,
+        });
+
+        setRequestSubmitted(true);
+        await loadData();
+
+        setTimeout(() => {
+          setRequestSubmitted(false);
+          setShowWithdrawModal(false);
+          setWithdrawAmount('');
+          setErrorMsg('');
+        }, 2000);
+      },
+    });
   };
 
   if (loading) {
@@ -127,12 +148,13 @@ export function AsaMariaEscrowPayoutPage() {
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto font-sans text-slate-100">
-      
       {/* HEADER */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight text-white">Legal Partner Payout Portal</h1>
+            <h1 className="text-2xl font-bold tracking-tight text-white">
+              Legal Partner Payout Portal
+            </h1>
             <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center gap-1">
               <Scale className="w-3 h-3" /> Legal Retainers & Interest
             </span>
@@ -173,7 +195,9 @@ export function AsaMariaEscrowPayoutPage() {
       {pageError && (
         <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs flex items-center justify-between">
           <span>{pageError}</span>
-          <button onClick={loadData} className="underline font-semibold">Retry</button>
+          <button onClick={loadData} className="underline font-semibold">
+            Retry
+          </button>
         </div>
       )}
 
@@ -181,11 +205,15 @@ export function AsaMariaEscrowPayoutPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-gradient-to-br from-slate-900 to-amber-950/40 border border-amber-500/30 p-4 rounded-2xl space-y-3 relative overflow-hidden">
           <div className="flex justify-between items-start">
-            <span className="text-[10px] uppercase font-bold text-amber-400/90 tracking-wider">Available for Withdrawal</span>
+            <span className="text-[10px] uppercase font-bold text-amber-400/90 tracking-wider">
+              Available for Withdrawal
+            </span>
             <Wallet className="w-4 h-4 text-amber-400" />
           </div>
           <div>
-            <p className="text-2xl font-black font-mono text-amber-400">{metrics.availableForWithdrawal}</p>
+            <p className="text-2xl font-black font-mono text-amber-400">
+              {metrics.availableForWithdrawal}
+            </p>
             <span className="text-[10px] text-slate-400">From completed legal jobs</span>
           </div>
           <button
@@ -201,29 +229,43 @@ export function AsaMariaEscrowPayoutPage() {
 
         <div className="bg-slate-900/80 border border-slate-800 p-4 rounded-2xl space-y-1">
           <div className="flex justify-between items-start">
-            <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Awaiting Finance Approval</span>
+            <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">
+              Awaiting Finance Approval
+            </span>
             <Clock className="w-4 h-4 text-sky-400" />
           </div>
-          <p className="text-2xl font-extrabold font-mono text-sky-400">{metrics.pendingAdminApproval}</p>
+          <p className="text-2xl font-extrabold font-mono text-sky-400">
+            {metrics.pendingAdminApproval}
+          </p>
           <span className="text-[10px] text-slate-400">Processing in Finance Portal</span>
         </div>
 
         <div className="bg-slate-900/80 border border-slate-800 p-4 rounded-2xl space-y-1">
           <div className="flex justify-between items-start">
-            <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Total Disbursed</span>
+            <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">
+              Total Disbursed
+            </span>
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
           </div>
-          <p className="text-2xl font-extrabold font-mono text-emerald-400">{metrics.totalWithdrawn}</p>
+          <p className="text-2xl font-extrabold font-mono text-emerald-400">
+            {metrics.totalWithdrawn}
+          </p>
           <span className="text-[10px] text-slate-400">Paid out to bank account</span>
         </div>
 
         <div className="bg-slate-900/80 border border-slate-800 p-4 rounded-2xl space-y-1">
           <div className="flex justify-between items-start">
-            <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Completed Jobs</span>
+            <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">
+              Completed Jobs
+            </span>
             <Briefcase className="w-4 h-4 text-teal-400" />
           </div>
-          <p className="text-2xl font-extrabold font-mono text-teal-400">{metrics.completedLegalJobs}</p>
-          <span className="text-[10px] text-slate-400">{metrics.activeEscrowJobs} jobs currently active</span>
+          <p className="text-2xl font-extrabold font-mono text-teal-400">
+            {metrics.completedLegalJobs}
+          </p>
+          <span className="text-[10px] text-slate-400">
+            {metrics.activeEscrowJobs} jobs currently active
+          </span>
         </div>
       </div>
 
@@ -249,33 +291,46 @@ export function AsaMariaEscrowPayoutPage() {
           <div className="grid grid-cols-1 gap-3">
             {filteredJobs.length > 0 ? (
               filteredJobs.map((job) => (
-                <div 
+                <div
                   key={job.jobId}
                   className="p-4 rounded-2xl bg-slate-900/60 border border-slate-800 flex flex-col md:flex-row items-start md:items-center justify-between gap-4"
                 >
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-mono font-bold text-amber-400">{job.jobId}</span>
-                      <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${
-                        job.jobStatus === 'COMPLETED' 
-                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' 
-                          : 'bg-slate-800 text-slate-400 border-slate-700'
-                      }`}>
+                      <span className="text-[10px] font-mono font-bold text-amber-400">
+                        {job.jobId}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${
+                          job.jobStatus === 'COMPLETED'
+                            ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                            : 'bg-slate-800 text-slate-400 border-slate-700'
+                        }`}
+                      >
                         {job.jobStatus === 'COMPLETED' ? 'JOB COMPLETED' : 'IN PROGRESS'}
                       </span>
                     </div>
                     <h4 className="text-sm font-bold text-white">{job.caseTitle}</h4>
-                    <p className="text-xs text-slate-400">Client: {job.clientName} • Term/Date: <span className="text-slate-300">{job.completionDate}</span></p>
+                    <p className="text-xs text-slate-400">
+                      Client: {job.clientName} • Term/Date:{' '}
+                      <span className="text-slate-300">{job.completionDate}</span>
+                    </p>
                   </div>
 
                   <div className="flex items-center gap-6 self-end md:self-center">
                     <div className="text-right">
-                      <span className="text-[10px] text-slate-500 uppercase block">Earned Fee / Interest</span>
-                      <span className="text-sm font-extrabold font-mono text-amber-400">{job.legalFeeInterest}</span>
+                      <span className="text-[10px] text-slate-500 uppercase block">
+                        Earned Fee / Interest
+                      </span>
+                      <span className="text-sm font-extrabold font-mono text-amber-400">
+                        {job.legalFeeInterest}
+                      </span>
                     </div>
 
                     <div className="text-right border-l border-slate-800 pl-4">
-                      <span className="text-[10px] text-slate-500 uppercase block">Withdrawal Availability</span>
+                      <span className="text-[10px] text-slate-500 uppercase block">
+                        Withdrawal Availability
+                      </span>
                       {job.payoutStatus === 'AVAILABLE' && (
                         <span className="text-xs font-bold text-emerald-400 flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5" /> Ready for Request
@@ -305,31 +360,42 @@ export function AsaMariaEscrowPayoutPage() {
           <div className="flex items-center justify-between border-b border-slate-800 pb-4">
             <div>
               <h3 className="text-sm font-bold text-white">Withdrawal & Finance Approval Logs</h3>
-              <p className="text-xs text-slate-400">Track requested withdrawals routed to the internal finance portal for payment authorization.</p>
+              <p className="text-xs text-slate-400">
+                Track requested withdrawals routed to the internal finance portal for payment authorization.
+              </p>
             </div>
           </div>
 
           <div className="space-y-3">
             {payoutRequests.length > 0 ? (
               payoutRequests.map((req) => (
-                <div key={req.requestId} className="p-4 rounded-2xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div
+                  key={req.requestId}
+                  className="p-4 rounded-2xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                >
                   <div className="flex items-center gap-3">
-                    <div className={`p-2.5 rounded-xl border ${
-                      req.status === 'APPROVED_PAID'
-                        ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
-                        : 'bg-sky-500/10 border-sky-500/20 text-sky-400'
-                    }`}>
+                    <div
+                      className={`p-2.5 rounded-xl border ${
+                        req.status === 'APPROVED_PAID'
+                          ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
+                          : 'bg-sky-500/10 border-sky-500/20 text-sky-400'
+                      }`}
+                    >
                       <Landmark className="w-4 h-4" />
                     </div>
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-bold text-white">{req.requestId}</span>
-                        <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
-                          req.status === 'APPROVED_PAID'
-                            ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                            : 'bg-sky-500/10 text-sky-400 border-sky-500/20'
-                        }`}>
-                          {req.status === 'APPROVED_PAID' ? 'AUTHORIZED & PAID' : 'AWAITING FINANCE AUTHORIZATION'}
+                        <span
+                          className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                            req.status === 'APPROVED_PAID'
+                              ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                              : 'bg-sky-500/10 text-sky-400 border-sky-500/20'
+                          }`}
+                        >
+                          {req.status === 'APPROVED_PAID'
+                            ? 'AUTHORIZED & PAID'
+                            : 'AWAITING FINANCE AUTHORIZATION'}
                         </span>
                       </div>
                       <p className="text-xs text-slate-300">Destination: {req.bankDetails}</p>
@@ -338,13 +404,17 @@ export function AsaMariaEscrowPayoutPage() {
                   </div>
 
                   <div className="text-right shrink-0">
-                    <span className="text-sm font-extrabold font-mono text-amber-400 block">{req.amount}</span>
+                    <span className="text-sm font-extrabold font-mono text-amber-400 block">
+                      {req.amount}
+                    </span>
                     <span className="text-[10px] text-slate-500">{req.requestedDate}</span>
                   </div>
                 </div>
               ))
             ) : (
-              <p className="text-xs text-slate-500 text-center py-6">No withdrawal requests recorded yet.</p>
+              <p className="text-xs text-slate-500 text-center py-6">
+                No withdrawal requests recorded yet.
+              </p>
             )}
           </div>
         </div>
@@ -358,7 +428,10 @@ export function AsaMariaEscrowPayoutPage() {
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <Landmark className="w-4 h-4 text-amber-400" /> Request Interest Payout
               </h3>
-              <button onClick={() => setShowWithdrawModal(false)} className="p-1 text-slate-400 hover:text-white">
+              <button
+                onClick={() => setShowWithdrawModal(false)}
+                className="p-1 text-slate-400 hover:text-white"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -380,48 +453,79 @@ export function AsaMariaEscrowPayoutPage() {
                   </div>
                 )}
 
-                <div className="space-y-3 bg-slate-950 p-4 rounded-2xl border border-slate-800">
-                  <span className="text-[10px] uppercase font-bold text-amber-400 tracking-wider block">Receiving Bank Details</span>
-                  
-                  <div>
-                    <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Account Name</label>
-                    <input
-                      type="text"
-                      value={accountName}
-                      onChange={(e) => setAccountName(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white focus:border-amber-500 focus:outline-none"
-                      required
-                    />
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-mono uppercase text-amber-400 font-bold">
+                      Pay to
+                    </span>
+                    <Building2 className="w-3.5 h-3.5 text-slate-500" />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Bank Name</label>
-                      <input
-                        type="text"
-                        value={bankName}
-                        onChange={(e) => setBankName(e.target.value)}
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white focus:border-amber-500 focus:outline-none"
-                        required
-                      />
+                  {bankAccounts.length === 0 ? (
+                    <p className="p-3 bg-slate-950 border border-slate-800 rounded-xl text-xs text-amber-400 font-medium leading-relaxed">
+                      No bank account linked yet. Add one in Account & Security Center → Settlement Accounts, then come back to request a payout.
+                    </p>
+                  ) : (
+                    <div
+                      role="radiogroup"
+                      aria-label="Settlement bank account"
+                      className="space-y-2 max-h-48 overflow-y-auto"
+                    >
+                      {bankAccounts.map((acc) => {
+                        const selected = selectedBankId === String(acc._id);
+                        return (
+                          <button
+                            key={acc._id}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            onClick={() => {
+                              setSelectedBankId(String(acc._id));
+                              setErrorMsg('');
+                            }}
+                            className={`w-full text-left p-3 rounded-xl border flex items-center justify-between gap-3 transition-colors ${
+                              selected
+                                ? 'bg-amber-500/10 border-amber-500/40'
+                                : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-slate-200 flex items-center gap-2">
+                                <span>
+                                  {acc.bankName} •••• {String(acc.accountNumber).slice(-4)}
+                                </span>
+                                {acc.isPrimary && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-slate-800 text-[10px] font-semibold text-slate-300">
+                                    Primary
+                                  </span>
+                                )}
+                              </p>
+                              <p className="text-[10px] text-slate-400 truncate">
+                                {acc.accountName}
+                              </p>
+                            </div>
+                            <span
+                              className={`w-4 h-4 rounded-full border shrink-0 flex items-center justify-center ${
+                                selected ? 'border-amber-400' : 'border-slate-600'
+                              }`}
+                            >
+                              {selected && <span className="w-2 h-2 rounded-full bg-amber-400" />}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
-                    <div>
-                      <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Account Number</label>
-                      <input
-                        type="text"
-                        value={accountNumber}
-                        onChange={(e) => setAccountNumber(e.target.value)}
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white font-mono focus:border-amber-500 focus:outline-none"
-                        required
-                      />
-                    </div>
-                  </div>
+                  )}
                 </div>
 
                 <div>
                   <div className="flex justify-between items-center mb-1">
-                    <label className="text-[10px] uppercase font-bold text-slate-400">Withdrawal Amount (NGN)</label>
-                    <span className="text-[10px] text-amber-400">Available: {metrics.availableForWithdrawal}</span>
+                    <label className="text-[10px] uppercase font-bold text-slate-400">
+                      Withdrawal Amount (NGN)
+                    </label>
+                    <span className="text-[10px] text-amber-400">
+                      Available: {metrics.availableForWithdrawal}
+                    </span>
                   </div>
                   <input
                     type="number"
@@ -443,19 +547,24 @@ export function AsaMariaEscrowPayoutPage() {
                   </button>
                   <button
                     type="submit"
-                    disabled={submitting}
-                    className="px-5 py-2 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs hover:bg-amber-400 disabled:opacity-60 shadow-md flex items-center gap-1.5"
+                    disabled={bankAccounts.length === 0 || availableBalanceRaw <= 0}
+                    className="px-5 py-2 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 shadow-md flex items-center gap-1.5"
                   >
-                    {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowUpRight className="w-4 h-4" />} Submit Request
+                    <ArrowUpRight className="w-4 h-4" /> Continue
                   </button>
                 </div>
               </form>
             )}
-
           </div>
         </div>
       )}
 
+      <TransactionPinModal
+        variant="dark"
+        open={!!pinRequest}
+        onClose={() => setPinRequest(null)}
+        {...pinRequest}
+      />
     </div>
   );
 }
