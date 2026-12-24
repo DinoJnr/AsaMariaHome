@@ -5,6 +5,7 @@ import Activity from '../../models/user/Activity.model.js';
 import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
 import User from '../../models/auth/User.model.js';
 import { HttpError } from '../../utils/error.js';
+import { legalPlatformShare } from '../../utils/legalFee.js';
 
 const own = async (req) => {
   if (!mongoose.isValidObjectId(req.params.id)) throw new HttpError(400, 'Invalid activity.');
@@ -73,5 +74,13 @@ export const payLegalFee = async (req, res) => {
     await Activity.updateOne({ _id: claimed._id }, { $set: { legalFeeStatus: 'Unpaid' }, $unset: { legalFeePaidAt: '' } });
     throw new HttpError(402, 'Your wallet balance is too low. You were not charged.', 'INSUFFICIENT_FUNDS');
   }
+  // Record AsaMaria's cut on the activity (the dashboard also derives it if this write ever fails)
+  try {
+    claimed.legalPlatformFee = legalPlatformShare(claimed);
+    await Activity.updateOne({ _id: claimed._id }, { $set: { legalPlatformFee: claimed.legalPlatformFee } });
+  } catch (feeErr) {
+    console.error('legalPlatformFee write failed for', claimed.activityId, feeErr);
+  }
+
   res.json({ message: 'Legal fee paid.', activity: claimed });
 };

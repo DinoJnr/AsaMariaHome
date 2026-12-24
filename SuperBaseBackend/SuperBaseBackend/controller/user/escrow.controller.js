@@ -6,6 +6,7 @@ import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransa
 import User from '../../models/auth/User.model.js';
 import Agent from '../../models/auth/Agent.model.js';
 import Activity from '../../models/user/Activity.model.js';
+import { legalPlatformShare } from '../../utils/legalFee.js';
 
 const CAUTION_RATE_PERCENT = 9; // refundable caution fee on rentals / short-lets
 const MAX_AGENCY_RATE = 9;
@@ -371,6 +372,13 @@ export const payLegalFee = async (req, res) => {
         message: 'Insufficient wallet balance. Please top up and try again.',
         data: { required: fee, walletBalance: current?.walletBalance || 0 },
       });
+    }
+
+    // Record AsaMaria's cut on the activity (the dashboard also derives it if this write ever fails)
+    try {
+      await Activity.updateOne({ _id: activity._id }, { $set: { legalPlatformFee: legalPlatformShare(activity) } });
+    } catch (feeErr) {
+      console.error('legalPlatformFee write failed for', activity.activityId, feeErr);
     }
 
     return res.status(200).json({

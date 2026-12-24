@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import mongoose from 'mongoose';
 import {SuperBaseWorker} from '../../models/superbaseadmin/SuperBaseWorker.model.js'; // adjust path if different
 import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
@@ -502,7 +503,7 @@ export const adminCompleteAndAutoPayWorkmanship = async (req, res, next) => {
     }
 
     await OutwardTransaction.create({
-      txnId: `TXN-${Math.floor(10000 + Math.random() * 90000)}`,
+      txnId: `TXN-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
       propertyId: ticket.jobId,
       propertyObjectId: ticket.property || null,
       propertyName: ticket.propertyTitle,

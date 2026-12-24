@@ -50,6 +50,8 @@ const activitySchema = new mongoose.Schema(
     legalFee: { type: Number, default: 0, min: 0 },
     legalFeeStatus: { type: String, enum: ['Awaiting Lawyer', 'Unpaid', 'Paid'], default: 'Awaiting Lawyer' },
     legalFeePaidAt: { type: Date },
+    // AsaMaria's 5% cut of a percentage-based legal fee, written when the client pays (0 for flat fees)
+    legalPlatformFee: { type: Number, default: 0 },
 
     // ADDED: legal assignment / negotiation tracking
     legalFeePercent: { type: Number, default: null },

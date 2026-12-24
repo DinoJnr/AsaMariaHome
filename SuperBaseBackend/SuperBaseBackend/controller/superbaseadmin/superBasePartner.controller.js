@@ -7,6 +7,12 @@ import { Property } from '../../models/agent/Property.model.js';
 import MaintenanceTicket from '../../models/maintenance/MaintenanceTicket.model.js';
 import Activity from '../../models/user/Activity.model.js';
 import { wrap } from '../../utils/error.js';
+import {
+  activityTotalsPipeline,
+  outwardTotalsPipeline,
+  AGENCY_PLATFORM_RATE,
+  LEGAL_PLATFORM_RATE,
+} from '../../utils/profitAggregates.js';
 // Add these 2 imports at the top of controller/superbaseadmin/superBasePartner.controller.js
 import {
   OutwardTransaction,
@@ -433,26 +439,24 @@ export const getSuperbaseLiveTransactions = wrap(async (req, res) => {
     });
   });
 
-  // 2. CLIENT MONEY IN: Property Sales, Land, Rentals & Short-Lets (Activity)
-  let propertySalesIn = 0;
-  let propertyPlatformProfit = 0;
+  // 2. CLIENT MONEY IN: Property Sales, Land, Rentals & Short-Lets + Legal fees (Activity)
+  // This block only builds the live feed (newest 200). The TOTALS come from full-collection
+  // aggregates below, so they never depend on how many rows are shown.
+  const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
 
   activities.forEach((act) => {
-    if (['Cancelled', 'Failed'].includes(act.status)) return;
+    if (act.status === 'Cancelled') return;
 
-    const totalPaid = Number(act.totalAmount || act.price || act.amount || 0);
-    const agentCut = Number(act.agencyFee || act.agentCommission || 0);
-    const legalCut = Number(act.legalFee || 0);
-    const cautionHold = Number(act.cautionFee || 0);
-    // Explicit platform fee if stored, or remainder after agent/legal/caution deductions on service fees
-    const explicitPlatformCut = Number(
-      act.platformFee || act.serviceCharge || act.adminFee || act.commission || 0
-    );
+    // Activity stores totalPaid (not totalAmount/price/amount, which never existed on this model)
+    const totalPaid =
+      Number(act.totalPaid) ||
+      (Number(act.propertyPrice) || 0) + (Number(act.agencyFee) || 0) + (Number(act.cautionFee) || 0);
+    const agencyCut =
+      Number(act.platformFee) > 0
+        ? Number(act.platformFee)
+        : round2((Number(act.agencyFee) || 0) * AGENCY_PLATFORM_RATE);
 
     if (totalPaid > 0) {
-      propertySalesIn += totalPaid;
-      propertyPlatformProfit += explicitPlatformCut;
-
       transactions.push({
         id: act.activityId || act._id,
         txRef: act.activityId || String(act._id).slice(-8).toUpperCase(),
@@ -463,23 +467,43 @@ export const getSuperbaseLiveTransactions = wrap(async (req, res) => {
         category: act.kind || 'Property Transaction',
         flowDirection: 'INFLOW',
         amount: totalPaid,
-        platformFee: explicitPlatformCut,
+        platformFee: agencyCut,
         type: 'credit',
         status: act.status || 'Completed',
         createdAt: act.createdAt,
       });
     }
+
+    if (act.legalFeeStatus === 'Paid' && Number(act.legalFee) > 0) {
+      const legalCut =
+        Number(act.legalPlatformFee) > 0
+          ? Number(act.legalPlatformFee)
+          : Number(act.legalFeePercent) > 0
+            ? round2(Number(act.legalFee) * LEGAL_PLATFORM_RATE)
+            : 0;
+
+      transactions.push({
+        id: `${act.activityId || act._id}-LEGAL`,
+        txRef: `${act.activityId || String(act._id).slice(-8).toUpperCase()}-LGL`,
+        payerName: act.user?.name || 'Client',
+        name: act.user?.name || 'Client',
+        title: `Legal fee: ${act.title || 'Property'}`,
+        description: `Legal Fee — ${act.title || 'Settlement'}`,
+        category: 'Legal Fee',
+        flowDirection: 'INFLOW',
+        amount: Number(act.legalFee),
+        platformFee: legalCut,
+        type: 'credit',
+        status: 'Completed',
+        createdAt: act.legalFeePaidAt || act.updatedAt || act.createdAt,
+      });
+    }
   });
 
   // 3. OUTWARD DISBURSEMENTS & CAUTION DEDUCTIONS (Money Paid Out + Caution Fee Cuts)
-  let outwardPaidTotal = 0;
-  let cautionPlatformProfit = 0;
-
   outwardTxns.forEach((t) => {
     const netPaid = Number(t.providerNetPaid || t.grossInvoice || 0);
     const feeEarned = Number(t.platformFeeEarned || 0);
-    outwardPaidTotal += netPaid;
-    cautionPlatformProfit += feeEarned;
 
     transactions.push({
       id: t.txnId || t._id,
@@ -534,19 +558,35 @@ export const getSuperbaseLiveTransactions = wrap(async (req, res) => {
       date: p.createdAt ? new Date(p.createdAt).toISOString().slice(0, 10) : '—',
     }));
 
+  // FULL-COLLECTION TOTALS (not limited to the 200 rows shown in the feed)
+  const [[actTotals = {}], [outTotals = {}]] = await Promise.all([
+    Activity.aggregate(activityTotalsPipeline()),
+    OutwardTransaction.aggregate(outwardTotalsPipeline()),
+  ]);
+
+  const propertySalesIn = Number(actTotals.propertySalesIn) || 0;
+  const agencyPlatformProfit = Number(actTotals.agencyPlatformProfit) || 0;
+  const legalFeesIn = Number(actTotals.legalFeesIn) || 0;
+  const legalPlatformProfit = Number(actTotals.legalPlatformProfit) || 0;
+  const outwardPaidTotal = Number(outTotals.paidOut) || 0;
+  const cautionPlatformProfit = Number(outTotals.platformFee) || 0; // caution deductions + fieldwork/maintenance 5%
+
   res.json({
     success: true,
     financialSummary: {
-      totalClientDepositedIn: Math.round(constructionDepositsIn + propertySalesIn),
+      totalClientDepositedIn: Math.round(constructionDepositsIn + propertySalesIn + legalFeesIn),
+      // Every stream, once each: Construction + Agents/Property + Legal + Fieldwork/Maintenance/Caution
       netPlatformProfit: Math.round(
-        constructionPlatformProfit + propertyPlatformProfit + cautionPlatformProfit
+        constructionPlatformProfit + agencyPlatformProfit + legalPlatformProfit + cautionPlatformProfit
       ),
       totalPaidOut: Math.round(outwardPaidTotal + constructionSitePaidOut),
       breakdown: {
         constructionDepositsIn: Math.round(constructionDepositsIn),
         constructionPlatformProfit: Math.round(constructionPlatformProfit),
         propertySalesIn: Math.round(propertySalesIn),
-        propertyPlatformProfit: Math.round(propertyPlatformProfit),
+        propertyPlatformProfit: Math.round(agencyPlatformProfit),
+        legalFeesIn: Math.round(legalFeesIn),
+        legalPlatformProfit: Math.round(legalPlatformProfit),
         cautionPlatformProfit: Math.round(cautionPlatformProfit),
       },
     },
