@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal';
 import {
   fetchLegalFeeLedgerApi,
   createFinancePayoutApi,
@@ -50,6 +51,7 @@ export default function AsaMariaLegalFeePage() {
   const [stageFilter, setStageFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
+  const [pinAction, setPinAction] = useState(null);
 
   const [newForm, setNewForm] = useState({
     legalSimId: '',
@@ -83,43 +85,65 @@ export default function AsaMariaLegalFeePage() {
     loadLegalLedger();
   }, [loadLegalLedger]);
 
-  const handleAdvanceStage = async (reqId, nextStage) => {
+  const handleAdvanceStage = (req, nextStage) => {
     if (!nextStage) return;
-    try {
-      await updateFinancePayoutStageApi(reqId, nextStage);
-      await loadLegalLedger();
-    } catch (err) {
-      alert(err?.response?.data?.message || 'Failed to update stage.');
-    }
+    const firm = legalSimProfiles[req.legalSimId];
+    setPinAction({
+      title: nextStage === 'PAID' ? 'Authorize Legal Settlement' : 'Move to In Progress',
+      confirmLabel: nextStage === 'PAID' ? 'Mark Paid' : 'Confirm',
+      details: [
+        { label: 'Request ID', value: req.id },
+        { label: 'Law Firm', value: firm?.lawFirmName || 'Law Firm' },
+        { label: 'Amount', value: NGN(req.requestedAmount) },
+      ],
+      run: async (pin) => {
+        await updateFinancePayoutStageApi(req.id, nextStage, pin);
+        await loadLegalLedger();
+      },
+    });
   };
 
-  const handleCreateRequest = async (e) => {
+  const handleCreateRequest = (e) => {
     e.preventDefault();
     const amount = Number(newForm.requestedAmount);
     const firm = legalSimProfiles[newForm.legalSimId];
     if (!firm || !amount || !newForm.propertyRef) return;
 
     if (amount > firm.totalAvailableBalance) {
-      alert(`Requested amount exceeds ${firm.lawFirmName}'s available escrow balance (${NGN(firm.totalAvailableBalance)}).`);
+      alert(
+        `Requested amount exceeds ${firm.lawFirmName}'s available escrow balance (${NGN(
+          firm.totalAvailableBalance
+        )}).`
+      );
       return;
     }
 
-    try {
-      await createFinancePayoutApi({
-        streamId: 'legal-fee',
-        beneficiaryId: newForm.legalSimId,
-        feeType: newForm.feeType,
-        propertyRef: newForm.propertyRef,
-        requestedAmount: amount,
-        notes: newForm.notes || 'Legal fee payout request initiated',
-      });
-      setSelectedSimId(newForm.legalSimId);
-      setNewForm({ ...newForm, propertyRef: '', requestedAmount: '', notes: '' });
-      setIsNewModalOpen(false);
-      await loadLegalLedger();
-    } catch (err) {
-      alert(err?.response?.data?.message || 'Failed to log legal fee withdrawal.');
-    }
+    setPinAction({
+      title: 'Log Legal Fee Withdrawal',
+      confirmLabel: 'Create Request',
+      details: [
+        { label: 'Law Firm', value: firm.lawFirmName },
+        { label: 'Category', value: newForm.feeType },
+        { label: 'Amount', value: NGN(amount) },
+      ],
+      run: async (pin) => {
+        await createFinancePayoutApi(
+          {
+            streamId: 'legal-fee',
+            beneficiaryId: newForm.legalSimId,
+            feeType: newForm.feeType,
+            propertyRef: newForm.propertyRef,
+            requestedAmount: amount,
+            notes: newForm.notes || 'Legal fee payout request initiated',
+          },
+          pin
+        );
+        setSelectedSimId(newForm.legalSimId);
+        setNewForm((prev) => ({ ...prev, propertyRef: '', requestedAmount: '', notes: '' }));
+        setIsNewModalOpen(false);
+        await loadLegalLedger();
+      },
+    });
   };
 
   const firmList = Object.values(legalSimProfiles);
@@ -314,7 +338,6 @@ export default function AsaMariaLegalFeePage() {
           </section>
         )}
 
-        {/* Legal Fee Withdrawal Requests Table */}
         <section className="bg-white border border-stone-200 rounded-2xl shadow-xs overflow-hidden">
           <div className="p-6 border-b border-stone-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
             <div>
@@ -422,7 +445,7 @@ export default function AsaMariaLegalFeePage() {
                       >
                         <button
                           disabled={!st.nextStage}
-                          onClick={() => handleAdvanceStage(req.id, st.nextStage)}
+                          onClick={() => handleAdvanceStage(req, st.nextStage)}
                           className={`text-xs font-bold px-3.5 py-2 rounded-lg transition ${st.btnClass} ${
                             st.nextStage ? 'cursor-pointer' : ''
                           }`}
@@ -439,7 +462,6 @@ export default function AsaMariaLegalFeePage() {
         </section>
       </main>
 
-      {/* Log Legal Fee Withdrawal Modal */}
       {isNewModalOpen && (
         <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-stone-200 rounded-2xl max-w-lg w-full p-6 shadow-xl">
@@ -550,6 +572,16 @@ export default function AsaMariaLegalFeePage() {
           </div>
         </div>
       )}
+
+      <TransactionPinModal
+        open={Boolean(pinAction)}
+        onClose={() => setPinAction(null)}
+        onConfirm={(pin) => pinAction?.run(pin)}
+        title={pinAction?.title || 'Confirm with your PIN'}
+        description="Enter your 4-digit staff Transaction PIN to continue."
+        confirmLabel={pinAction?.confirmLabel || 'Confirm'}
+        details={pinAction?.details || []}
+      />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal'; // adjust path if needed
 import {
   fetchCautionRefundLedgerApi,
   createFinancePayoutApi,
@@ -50,6 +51,7 @@ export default function AsamankeseCautionFeeRefundPage() {
   const [stageFilter, setStageFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
+  const [pinAction, setPinAction] = useState(null);
 
   const [newForm, setNewForm] = useState({
     clientVaId: '',
@@ -82,17 +84,25 @@ export default function AsamankeseCautionFeeRefundPage() {
     loadCautionLedger();
   }, [loadCautionLedger]);
 
-  const handleAdvanceStage = async (reqId, nextStage) => {
+  const handleAdvanceStage = (req, nextStage) => {
     if (!nextStage) return;
-    try {
-      await updateFinancePayoutStageApi(reqId, nextStage);
-      await loadCautionLedger();
-    } catch (err) {
-      alert(err?.response?.data?.message || 'Unable to update stage.');
-    }
+    const client = clientProfiles[req.clientVaId];
+    setPinAction({
+      title: nextStage === 'PAID' ? 'Authorize Caution Refund' : 'Move to In Progress',
+      confirmLabel: nextStage === 'PAID' ? 'Mark Paid' : 'Confirm',
+      details: [
+        { label: 'Request ID', value: req.id },
+        { label: 'Client', value: client?.clientName || 'Tenant' },
+        { label: 'Amount', value: NGN(req.payableAmount || req.requestedAmount) },
+      ],
+      run: async (pin) => {
+        await updateFinancePayoutStageApi(req.id, nextStage, pin);
+        await loadCautionLedger();
+      },
+    });
   };
 
-  const handleCreateWithdrawal = async (e) => {
+  const handleCreateWithdrawal = (e) => {
     e.preventDefault();
     const amount = Number(newForm.requestedAmount);
     const client = clientProfiles[newForm.clientVaId];
@@ -114,22 +124,32 @@ export default function AsamankeseCautionFeeRefundPage() {
       return;
     }
 
-    try {
-      await createFinancePayoutApi({
-        streamId: 'caution-refund',
-        beneficiaryCode: newForm.clientVaId,
-        feeType: newForm.rentalType,
-        propertyRef: client.propertyRented,
-        requestedAmount: amount,
-        notes: newForm.notes || 'Client initiated caution fee withdrawal after rent expiration',
-      });
-      setSelectedVaId(newForm.clientVaId);
-      setNewForm({ ...newForm, requestedAmount: '', notes: '' });
-      setIsNewModalOpen(false);
-      await loadCautionLedger();
-    } catch (err) {
-      alert(err?.response?.data?.message || 'Failed to log caution withdrawal.');
-    }
+    setPinAction({
+      title: 'Log Client Caution Withdrawal',
+      confirmLabel: 'Initiate Refund',
+      details: [
+        { label: 'Client', value: client.clientName },
+        { label: 'Category', value: newForm.rentalType },
+        { label: 'Amount', value: NGN(amount) },
+      ],
+      run: async (pin) => {
+        await createFinancePayoutApi(
+          {
+            streamId: 'caution-refund',
+            beneficiaryCode: newForm.clientVaId,
+            feeType: newForm.rentalType,
+            propertyRef: client.propertyRented,
+            requestedAmount: amount,
+            notes: newForm.notes || 'Client initiated caution fee withdrawal after rent expiration',
+          },
+          pin
+        );
+        setSelectedVaId(newForm.clientVaId);
+        setNewForm((prev) => ({ ...prev, requestedAmount: '', notes: '' }));
+        setIsNewModalOpen(false);
+        await loadCautionLedger();
+      },
+    });
   };
 
   const clientList = Object.values(clientProfiles);
@@ -339,7 +359,6 @@ export default function AsamankeseCautionFeeRefundPage() {
           </section>
         )}
 
-        {/* Caution Refund Requests Table */}
         <section className="bg-white border border-stone-200 rounded-2xl shadow-xs overflow-hidden">
           <div className="p-6 border-b border-stone-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
             <div>
@@ -447,7 +466,7 @@ export default function AsamankeseCautionFeeRefundPage() {
                       >
                         <button
                           disabled={!st.nextStage}
-                          onClick={() => handleAdvanceStage(req.id, st.nextStage)}
+                          onClick={() => handleAdvanceStage(req, st.nextStage)}
                           className={`text-xs font-bold px-3.5 py-2 rounded-lg transition ${st.btnClass} ${
                             st.nextStage ? 'cursor-pointer' : ''
                           }`}
@@ -464,7 +483,6 @@ export default function AsamankeseCautionFeeRefundPage() {
         </section>
       </main>
 
-      {/* Log Client Caution Withdrawal Modal */}
       {isNewModalOpen && (
         <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-stone-200 rounded-2xl max-w-lg w-full p-6 shadow-xl">
@@ -563,6 +581,16 @@ export default function AsamankeseCautionFeeRefundPage() {
           </div>
         </div>
       )}
+
+      <TransactionPinModal
+        open={Boolean(pinAction)}
+        onClose={() => setPinAction(null)}
+        onConfirm={(pin) => pinAction?.run(pin)}
+        title={pinAction?.title || 'Confirm with your PIN'}
+        description="Enter your 4-digit staff Transaction PIN to continue."
+        confirmLabel={pinAction?.confirmLabel || 'Confirm'}
+        details={pinAction?.details || []}
+      />
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal'; // adjust path if needed
 import {
   fetchActiveConstructionProjectsApi,
   recordConstructionDepositApi,
@@ -19,6 +20,7 @@ export default function AsaMariaActiveConstructionPage() {
   const [wireAmount, setWireAmount] = useState('');
   const [depositAmount, setDepositAmount] = useState('');
   const [feedbackMsg, setFeedbackMsg] = useState(null);
+  const [pinAction, setPinAction] = useState(null);
 
   const loadProjects = useCallback(async () => {
     try {
@@ -49,7 +51,6 @@ export default function AsaMariaActiveConstructionPage() {
     ? Math.min(1, activeProject.totalClientDeposited / (activeProject.grandTotalWithFee || 1))
     : 0;
 
-  // Add-on markup math: Base Project Cost = Deposited / 1.125
   const constructionNetPoolEarned = activeProject
     ? activeProject.netSitePool ?? Math.round(activeProject.totalClientDeposited / divisor)
     : 0;
@@ -60,7 +61,7 @@ export default function AsaMariaActiveConstructionPage() {
     : 0;
 
   const contractorFeeShare = activeProject
-    ? activeProject.contractorFeeShare ?? Math.round(constructionNetPoolEarned * 0.10)
+    ? activeProject.contractorFeeShare ?? Math.round(constructionNetPoolEarned * 0.1)
     : 0;
 
   const asamariaPlatformShare = activeProject
@@ -77,31 +78,35 @@ export default function AsaMariaActiveConstructionPage() {
     : 0;
 
   const previewBase = Number(depositAmount) > 0 ? Math.round(Number(depositAmount) / divisor) : 0;
-  const previewContractor = Math.round(previewBase * 0.10);
+  const previewContractor = Math.round(previewBase * 0.1);
   const previewAsamaria = Math.max(0, Number(depositAmount) - previewBase - previewContractor);
 
-  const handleRecordClientDeposit = async (e) => {
+  const handleRecordClientDeposit = (e) => {
     e.preventDefault();
     const num = Number(depositAmount);
     if (!activeProject || !num || num <= 0) return;
 
-    try {
-      await recordConstructionDepositApi(activeProject.id, num);
-      setDepositAmount('');
-      setFeedbackMsg({
-        type: 'success',
-        text: `Recorded client deposit of ${NGN(num)}. Base project pool, 10% Contractor Fee, and 2.5% AsaMaria Service Charge updated.`,
-      });
-      await loadProjects();
-    } catch (err) {
-      setFeedbackMsg({
-        type: 'error',
-        text: err?.response?.data?.message || 'Failed to record client deposit.',
-      });
-    }
+    setPinAction({
+      title: 'Record Client Deposit',
+      confirmLabel: 'Record Deposit',
+      details: [
+        { label: 'Project', value: activeProject.id },
+        { label: 'Deposit', value: NGN(num) },
+        { label: 'Site Pool Credit', value: NGN(previewBase) },
+      ],
+      run: async (pin) => {
+        await recordConstructionDepositApi(activeProject.id, num, pin);
+        setDepositAmount('');
+        setFeedbackMsg({
+          type: 'success',
+          text: `Recorded client deposit of ${NGN(num)}. Base project pool, 10% Contractor Fee, and 2.5% AsaMaria Service Charge updated.`,
+        });
+        await loadProjects();
+      },
+    });
   };
 
-  const handleWireToConstructionFirm = async (e) => {
+  const handleWireToConstructionFirm = (e) => {
     e.preventDefault();
     const num = Number(wireAmount);
     if (!activeProject || !num || num <= 0) return;
@@ -114,20 +119,24 @@ export default function AsaMariaActiveConstructionPage() {
       return;
     }
 
-    try {
-      await executeConstructionWireApi(activeProject.id, num);
-      setWireAmount('');
-      setFeedbackMsg({
-        type: 'success',
-        text: `Disbursed ${NGN(num)} to ${activeProject.firm.name} (${activeProject.firm.bankName}).`,
-      });
-      await loadProjects();
-    } catch (err) {
-      setFeedbackMsg({
-        type: 'error',
-        text: err?.response?.data?.message || 'Failed to execute site wire.',
-      });
-    }
+    setPinAction({
+      title: 'Authorize Construction Wire',
+      confirmLabel: 'Execute Wire',
+      details: [
+        { label: 'Project', value: activeProject.id },
+        { label: 'Recipient', value: activeProject.firm.name },
+        { label: 'Amount', value: NGN(num) },
+      ],
+      run: async (pin) => {
+        await executeConstructionWireApi(activeProject.id, num, pin);
+        setWireAmount('');
+        setFeedbackMsg({
+          type: 'success',
+          text: `Disbursed ${NGN(num)} to ${activeProject.firm.name} (${activeProject.firm.bankName}).`,
+        });
+        await loadProjects();
+      },
+    });
   };
 
   if (loading) {
@@ -204,7 +213,6 @@ export default function AsaMariaActiveConstructionPage() {
           </div>
         ) : (
           <>
-            {/* Client & Construction Firm Profiles */}
             <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="bg-white border border-stone-200 rounded-2xl p-6 shadow-xs">
                 <div className="flex items-center justify-between pb-3 border-b border-stone-200">
@@ -260,7 +268,6 @@ export default function AsaMariaActiveConstructionPage() {
               </div>
             </section>
 
-            {/* 4-Card Escrow Breakdown */}
             <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
               <div className="bg-white border border-stone-200 rounded-2xl p-5 shadow-xs">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
@@ -335,7 +342,6 @@ export default function AsaMariaActiveConstructionPage() {
               </div>
             </section>
 
-            {/* Operational Action Panels */}
             <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="bg-white border border-stone-200 rounded-2xl p-6 shadow-xs">
                 <h3 className="text-base font-extrabold text-stone-900">
@@ -452,6 +458,16 @@ export default function AsaMariaActiveConstructionPage() {
           </>
         )}
       </main>
+
+      <TransactionPinModal
+        open={Boolean(pinAction)}
+        onClose={() => setPinAction(null)}
+        onConfirm={(pin) => pinAction?.run(pin)}
+        title={pinAction?.title || 'Confirm with your PIN'}
+        description="Enter your 4-digit staff Transaction PIN to continue."
+        confirmLabel={pinAction?.confirmLabel || 'Confirm'}
+        details={pinAction?.details || []}
+      />
     </div>
   );
 }

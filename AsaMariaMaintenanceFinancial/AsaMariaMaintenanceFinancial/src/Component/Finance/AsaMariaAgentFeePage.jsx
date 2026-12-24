@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal';
 import {
   fetchAgentFeeLedgerApi,
   createFinancePayoutApi,
@@ -59,6 +60,7 @@ export default function AsaMariaAgentFeePage() {
   const [stageFilter, setStageFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
+  const [pinAction, setPinAction] = useState(null);
 
   const [newForm, setNewForm] = useState({
     agentAccountId: '',
@@ -96,17 +98,32 @@ export default function AsaMariaAgentFeePage() {
     loadAgentLedger();
   }, [loadAgentLedger]);
 
-  const handleAdvanceStage = async (reqId, nextStage) => {
+  const handleAdvanceStage = (req, nextStage) => {
     if (!nextStage) return;
-    try {
-      await updateFinancePayoutStageApi(reqId, nextStage);
-      await loadAgentLedger();
-    } catch (err) {
-      alert(err?.response?.data?.message || 'Unable to update stage.');
-    }
+    const agent = agentAccounts[req.agentAccountId];
+    setPinAction({
+      kind: 'STAGE',
+      title:
+        nextStage === 'PAID'
+          ? 'Authorize Agent Payout'
+          : nextStage === 'REJECTED'
+          ? 'Decline Withdrawal Request'
+          : 'Move to In Progress',
+      confirmLabel:
+        nextStage === 'PAID' ? 'Mark Paid' : nextStage === 'REJECTED' ? 'Decline' : 'Confirm',
+      details: [
+        { label: 'Request ID', value: req.id },
+        { label: 'Agent', value: agent?.name || 'Agent' },
+        { label: 'Amount', value: NGN(req.requestedAmount) },
+      ],
+      run: async (pin) => {
+        await updateFinancePayoutStageApi(req.id, nextStage, pin);
+        await loadAgentLedger();
+      },
+    });
   };
 
-  const handleNewRequest = async (e) => {
+  const handleNewRequest = (e) => {
     e.preventDefault();
     const amount = Number(newForm.requestedAmount);
     const agent = agentAccounts[newForm.agentAccountId];
@@ -121,22 +138,33 @@ export default function AsaMariaAgentFeePage() {
       return;
     }
 
-    try {
-      await createFinancePayoutApi({
-        streamId: 'agent-fee',
-        beneficiaryId: newForm.agentAccountId,
-        feeType: newForm.type,
-        propertyRef: newForm.property,
-        requestedAmount: amount,
-        notes: newForm.notes || 'Agent commission withdrawal request',
-      });
-      setSelectedAgentId(newForm.agentAccountId);
-      setNewForm({ ...newForm, property: '', requestedAmount: '', notes: '' });
-      setIsNewModalOpen(false);
-      await loadAgentLedger();
-    } catch (err) {
-      alert(err?.response?.data?.message || 'Failed to create agent withdrawal.');
-    }
+    setPinAction({
+      kind: 'CREATE',
+      title: 'Log Agent Withdrawal',
+      confirmLabel: 'Create Request',
+      details: [
+        { label: 'Agent', value: agent.name },
+        { label: 'Type', value: newForm.type },
+        { label: 'Amount', value: NGN(amount) },
+      ],
+      run: async (pin) => {
+        await createFinancePayoutApi(
+          {
+            streamId: 'agent-fee',
+            beneficiaryId: newForm.agentAccountId,
+            feeType: newForm.type,
+            propertyRef: newForm.property,
+            requestedAmount: amount,
+            notes: newForm.notes || 'Agent commission withdrawal request',
+          },
+          pin
+        );
+        setSelectedAgentId(newForm.agentAccountId);
+        setNewForm((prev) => ({ ...prev, property: '', requestedAmount: '', notes: '' }));
+        setIsNewModalOpen(false);
+        await loadAgentLedger();
+      },
+    });
   };
 
   const agentList = Object.values(agentAccounts);
@@ -207,7 +235,6 @@ export default function AsaMariaAgentFeePage() {
           </div>
         )}
 
-        {/* Global Agent Fee Totals */}
         <section className="grid grid-cols-1 md:grid-cols-3 gap-5">
           <div className="bg-white border border-stone-200 rounded-xl p-5 shadow-xs">
             <p className="text-xs uppercase tracking-wider text-stone-500 font-semibold">
@@ -241,7 +268,6 @@ export default function AsaMariaAgentFeePage() {
           </div>
         </section>
 
-        {/* Agent Account Inspector */}
         {activeAgent && (
           <section className="bg-white border border-stone-200 rounded-2xl p-6 shadow-xs">
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-5 border-b border-stone-200">
@@ -332,7 +358,6 @@ export default function AsaMariaAgentFeePage() {
           </section>
         )}
 
-        {/* Agent Withdrawal Requests Table */}
         <section className="bg-white border border-stone-200 rounded-2xl shadow-xs overflow-hidden">
           <div className="p-6 border-b border-stone-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
             <div>
@@ -446,7 +471,7 @@ export default function AsaMariaAgentFeePage() {
                         >
                           <button
                             disabled={!st.nextStage}
-                            onClick={() => handleAdvanceStage(req.id, st.nextStage)}
+                            onClick={() => handleAdvanceStage(req, st.nextStage)}
                             className={`text-xs font-bold px-3.5 py-2 rounded-lg transition ${st.btnClass} ${
                               st.nextStage ? 'cursor-pointer' : ''
                             }`}
@@ -456,7 +481,7 @@ export default function AsaMariaAgentFeePage() {
 
                           {st.nextStage && (
                             <button
-                              onClick={() => handleAdvanceStage(req.id, 'REJECTED')}
+                              onClick={() => handleAdvanceStage(req, 'REJECTED')}
                               className="text-xs font-bold px-3 py-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer"
                             >
                               Decline
@@ -473,7 +498,6 @@ export default function AsaMariaAgentFeePage() {
         </section>
       </main>
 
-      {/* Log Agent Withdrawal Modal */}
       {isNewModalOpen && (
         <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-stone-200 rounded-2xl max-w-lg w-full p-6 shadow-xl">
@@ -583,6 +607,18 @@ export default function AsaMariaAgentFeePage() {
           </div>
         </div>
       )}
+
+      <TransactionPinModal
+        open={Boolean(pinAction)}
+        onClose={() => setPinAction(null)}
+        onConfirm={(pin) => pinAction?.run(pin)}
+        title={pinAction?.title || 'Confirm with your PIN'}
+        description="Enter your 4-digit staff Transaction PIN to continue."
+        confirmLabel={pinAction?.confirmLabel || 'Confirm'}
+        details={pinAction?.details || []}
+      />
     </div>
   );
 }
+
+

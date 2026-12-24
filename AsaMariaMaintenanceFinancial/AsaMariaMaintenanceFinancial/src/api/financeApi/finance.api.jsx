@@ -33,13 +33,19 @@ export const fetchCautionRefundLedgerApi = async () => {
 };
 
 // 3. Unified Payout Requests & Stage Updates (INITIATED -> IN_PROGRESS -> PAID)
-export const createFinancePayoutApi = async (payload) => {
-  const { data } = await axiosInstance.post('/finance/payouts', payload);
+export const createFinancePayoutApi = async (payload, transactionPin) => {
+  const { data } = await axiosInstance.post('/finance/payouts', {
+    ...payload,
+    transactionPin,
+  });
   return data;
 };
 
-export const updateFinancePayoutStageApi = async (requestId, stage) => {
-  const { data } = await axiosInstance.patch(`/finance/payouts/${requestId}/stage`, { stage });
+export const updateFinancePayoutStageApi = async (requestId, stage, transactionPin) => {
+  const { data } = await axiosInstance.patch(`/finance/payouts/${requestId}/stage`, {
+    stage,
+    transactionPin,
+  });
   return data;
 };
 
@@ -49,16 +55,18 @@ export const fetchActiveConstructionProjectsApi = async () => {
   return data;
 };
 
-export const recordConstructionDepositApi = async (projectId, amount) => {
+export const recordConstructionDepositApi = async (projectId, amount, transactionPin) => {
   const { data } = await axiosInstance.post(`/finance/active-construction/${projectId}/deposit`, {
     amount,
+    transactionPin,
   });
   return data;
 };
 
-export const executeConstructionWireApi = async (projectId, amount) => {
+export const executeConstructionWireApi = async (projectId, amount, transactionPin) => {
   const { data } = await axiosInstance.post(`/finance/active-construction/${projectId}/wire`, {
     amount,
+    transactionPin,
   });
   return data;
 };
@@ -69,8 +77,11 @@ export const fetchPropertyCautionLedgersApi = async () => {
   return data;
 };
 
-export const executePropertyCautionDeductionApi = async (payload) => {
-  const { data } = await axiosInstance.post('/finance/property-rentals/deduct', payload);
+export const executePropertyCautionDeductionApi = async (payload, transactionPin) => {
+  const { data } = await axiosInstance.post('/finance/property-rentals/deduct', {
+    ...payload,
+    transactionPin,
+  });
   return data;
 };
 

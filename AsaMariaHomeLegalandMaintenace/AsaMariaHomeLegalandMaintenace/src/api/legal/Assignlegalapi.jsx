@@ -76,8 +76,8 @@ export const completeDirectiveApi = (id, { recipientEmail, recipientName, subjec
 export const getLegalPayoutOverviewApi = () => 
   api.get('/escrow/legal/payout-overview');
 
-export const requestLegalWithdrawalApi = ({ amount, bankName, accountNumber, accountName }) =>
-  api.post('/escrow/legal/withdraw', { amount, bankName, accountNumber, accountName });
+export const requestLegalWithdrawalApi = ({ amount, bankName, accountNumber, accountName, pin }) =>
+  api.post('/escrow/legal/withdraw', { amount, bankName, accountNumber, accountName, pin });
 
 export const getLegalDashboardOverviewApi = () => 
   api.get('/legal/dashboard/overview');

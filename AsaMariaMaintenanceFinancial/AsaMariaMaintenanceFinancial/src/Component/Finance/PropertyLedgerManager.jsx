@@ -7,12 +7,11 @@ import {
   Mail,
   CheckCircle2,
   AlertTriangle,
-  ArrowUpRight,
   Lock,
   Sparkles,
-  Receipt,
   Percent,
 } from 'lucide-react';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal'; // adjust path if needed
 import {
   fetchPropertyCautionLedgersApi,
   executePropertyCautionDeductionApi,
@@ -35,13 +34,13 @@ export default function PropertyLedgerManager() {
   const [modalOpen, setModalOpen] = useState(false);
   const [deductionMode, setDeductionMode] = useState('SHARED');
   const [targetTenantId, setTargetTenantId] = useState('');
+  const [pinAction, setPinAction] = useState(null);
 
   // Form Inputs
   const [billAmount, setBillAmount] = useState('');
   const [serviceDescription, setServiceDescription] = useState('');
   const [targetGmail, setTargetGmail] = useState('');
   const [feedback, setFeedback] = useState(null);
-  const [submitting, setSubmitting] = useState(false);
 
   const loadPropertyLedgers = useCallback(async () => {
     try {
@@ -90,7 +89,7 @@ export default function PropertyLedgerManager() {
     setModalOpen(true);
   };
 
-  const handleExecuteDeduction = async (e) => {
+  const handleExecuteDeduction = (e) => {
     e.preventDefault();
     if (!activeProperty || numericBill <= 0) {
       setFeedback({ type: 'error', text: 'Enter a valid invoice amount greater than ₦0.' });
@@ -125,27 +124,31 @@ export default function PropertyLedgerManager() {
       }
     }
 
-    try {
-      setSubmitting(true);
-      await executePropertyCautionDeductionApi({
-        propertyId: activeProperty.id,
-        deductionMode,
-        targetActivityId: targetTenantId,
-        billAmount: numericBill,
-        serviceDescription,
-        targetGmail: targetGmail.trim().toLowerCase(),
-      });
-
-      setModalOpen(false);
-      await loadPropertyLedgers();
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err?.response?.data?.message || 'Failed to execute caution deduction.',
-      });
-    } finally {
-      setSubmitting(false);
-    }
+    setPinAction({
+      title: 'Authorize Caution Deduction',
+      confirmLabel: 'Deduct & Credit',
+      details: [
+        { label: 'Mode', value: deductionMode === 'SHARED' ? `Shared (${tenants.length} units)` : 'Single Tenant' },
+        { label: 'Provider', value: matchedProvider.name },
+        { label: 'Total Debit', value: NGN(totalTenantCharge) },
+        { label: 'Provider Credit', value: NGN(netProviderCredit) },
+      ],
+      run: async (pin) => {
+        await executePropertyCautionDeductionApi(
+          {
+            propertyId: activeProperty.id,
+            deductionMode,
+            targetActivityId: targetTenantId,
+            billAmount: numericBill,
+            serviceDescription,
+            targetGmail: targetGmail.trim().toLowerCase(),
+          },
+          pin
+        );
+        setModalOpen(false);
+        await loadPropertyLedgers();
+      },
+    });
   };
 
   if (loading) {
@@ -210,7 +213,6 @@ export default function PropertyLedgerManager() {
           </div>
         ) : (
           <>
-            {/* Property Overview Cards */}
             <section className="grid grid-cols-1 md:grid-cols-3 gap-5">
               <div className="bg-white border border-stone-200 rounded-2xl p-5 shadow-xs">
                 <p className="text-xs font-bold uppercase tracking-wider text-stone-400">
@@ -245,7 +247,6 @@ export default function PropertyLedgerManager() {
               </div>
             </section>
 
-            {/* Tenants Caution Fee Table */}
             <section className="bg-white border border-stone-200 rounded-2xl shadow-xs overflow-hidden">
               <div className="p-6 border-b border-stone-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                 <div>
@@ -317,7 +318,6 @@ export default function PropertyLedgerManager() {
         )}
       </main>
 
-      {/* Deduction & Gmail Credit Modal */}
       {modalOpen && activeProperty && (
         <div className="fixed inset-0 z-50 bg-stone-950/65 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-stone-200 rounded-2xl max-w-xl w-full p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
@@ -399,7 +399,6 @@ export default function PropertyLedgerManager() {
                 </div>
               </div>
 
-              {/* Verified Gmail Account Lookup Preview */}
               {targetGmail.trim() !== '' && (
                 <div
                   className={`p-3.5 rounded-xl border text-xs ${
@@ -432,7 +431,6 @@ export default function PropertyLedgerManager() {
                 </div>
               )}
 
-              {/* Live 2.5% + 2.5% Fee Breakdown Box */}
               {numericBill > 0 && (
                 <div className="bg-stone-950 text-stone-200 rounded-xl p-4 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between text-amber-400 font-bold uppercase tracking-wider pb-2 border-b border-stone-800">
@@ -486,17 +484,26 @@ export default function PropertyLedgerManager() {
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
-                  className="px-5 py-2.5 text-sm font-bold bg-stone-950 hover:bg-stone-800 text-white rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="px-5 py-2.5 text-sm font-bold bg-stone-950 hover:bg-stone-800 text-white rounded-xl flex items-center gap-1.5 cursor-pointer"
                 >
                   <Sparkles className="w-4 h-4 text-amber-400" />
-                  {submitting ? 'Processing...' : 'Deduct Caution & Credit Gmail Account'}
+                  Deduct Caution & Credit Gmail Account
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      <TransactionPinModal
+        open={Boolean(pinAction)}
+        onClose={() => setPinAction(null)}
+        onConfirm={(pin) => pinAction?.run(pin)}
+        title={pinAction?.title || 'Confirm with your PIN'}
+        description="Enter your 4-digit staff Transaction PIN to continue."
+        confirmLabel={pinAction?.confirmLabel || 'Confirm'}
+        details={pinAction?.details || []}
+      />
     </div>
   );
 }

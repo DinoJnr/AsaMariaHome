@@ -1,3 +1,5 @@
+import bcrypt from 'bcryptjs';
+import {SuperBaseWorker} from '../../models/superbaseadmin/SuperBaseWorker.model.js'; // adjust path if different
 import User from '../../models/auth/User.model.js';
 import Agent from '../../models/auth/Agent.model.js';
 import { LegalCounsel } from '../../models/auth/LegalCounsel.model.js';
@@ -27,6 +29,44 @@ const STREAM_METADATA = {
 
 const escapeRegex = (str = '') => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const shortRef = () => crypto.randomUUID().split('-')[0].toUpperCase();
+
+// Verify logged-in staff member's 4-digit Transaction PIN
+async function verifyStaffPin(req, res) {
+  const pin = String(req.body?.transactionPin || '').trim();
+  if (!/^\d{4}$/.test(pin)) {
+    res.status(400).json({
+      success: false,
+      message: 'Please enter your valid 4-digit Transaction PIN.',
+    });
+    return false;
+  }
+
+  const staff = await SuperBaseWorker.findOne({
+    $or: [
+      ...(req.user?._id ? [{ _id: req.user._id }] : []),
+      ...(req.user?.email ? [{ companyEmail: req.user.email.toLowerCase() }] : []),
+    ],
+  }).select('+transactionPin');
+
+  if (!staff || !staff.transactionPin) {
+    res.status(400).json({
+      success: false,
+      message: 'No Transaction PIN is set for your account. Set one in Super Base Access Control first.',
+    });
+    return false;
+  }
+
+  const isMatch = await bcrypt.compare(pin, staff.transactionPin);
+  if (!isMatch) {
+    res.status(403).json({
+      success: false,
+      message: 'Incorrect Transaction PIN. Please try again.',
+    });
+    return false;
+  }
+
+  return true;
+}
 
 // Helper: Sync any pending Agent withdrawal transactions into FinancePayoutRequest
 async function syncPendingAgentWithdrawals() {
@@ -570,6 +610,9 @@ export const getActiveConstructionProjects = async (req, res, next) => {
 
 export const recordConstructionClientDeposit = async (req, res, next) => {
   try {
+    const pinOk = await verifyStaffPin(req, res);
+    if (!pinOk) return;
+
     const { projectId } = req.params;
     const amount = Number(req.body.amount);
     const receiptRef =
@@ -623,6 +666,9 @@ export const recordConstructionClientDeposit = async (req, res, next) => {
 
 export const executeConstructionSiteWire = async (req, res, next) => {
   try {
+    const pinOk = await verifyStaffPin(req, res);
+    if (!pinOk) return;
+
     const { projectId } = req.params;
     const amount = Number(req.body.amount);
     if (!amount || amount <= 0) {
@@ -777,6 +823,9 @@ export const getCautionRefundLedger = async (req, res, next) => {
 // ============================================================================
 const createPayout = async (req, res, next) => {
   try {
+    const pinOk = await verifyStaffPin(req, res);
+    if (!pinOk) return;
+
     const {
       streamId,
       beneficiaryId,
@@ -933,6 +982,9 @@ export const createPayoutRequest = (req, res, next) =>
 
 export const updatePayoutRequestStage = async (req, res, next) => {
   try {
+    const pinOk = await verifyStaffPin(req, res);
+    if (!pinOk) return;
+
     const { requestId } = req.params;
     const { stage } = req.body;
 
@@ -1128,7 +1180,6 @@ export const updatePayoutRequestStage = async (req, res, next) => {
           (payout.feeType || '').toLowerCase().includes('material');
 
         if (isMaterialRequest) {
-          // 1. Deduct material fee from the TENANT's Activity.cautionFee (not artisan wallet)
           if (!payout.activityId) {
             await FinancePayoutRequest.findByIdAndUpdate(payout._id, {
               $set: { stage: payout.stage, paidAt: null },
@@ -1153,7 +1204,6 @@ export const updatePayoutRequestStage = async (req, res, next) => {
           activity.cautionFee = Math.max(0, (activity.cautionFee || 0) - payout.payableAmount);
           await activity.save();
 
-          // 2. Unlock the maintenance ticket so the artisan can buy materials & upload receipts
           await MaintenanceTicket.findOneAndUpdate(
             { materialFinanceRequestId: payout.requestId },
             {
@@ -1165,7 +1215,6 @@ export const updatePayoutRequestStage = async (req, res, next) => {
             }
           );
         } else {
-          // Artisan workmanship withdrawal -> deduct from artisan's PartnerFinanceWallet
           const wallet = await PartnerFinanceWallet.findOne({ partnerId: payout.beneficiaryId });
           if (!wallet) {
             await FinancePayoutRequest.findByIdAndUpdate(payout._id, {
@@ -1336,6 +1385,9 @@ export const getPropertyCautionLedgers = async (req, res, next) => {
 
 export const executePropertyCautionDeduction = async (req, res, next) => {
   try {
+    const pinOk = await verifyStaffPin(req, res);
+    if (!pinOk) return;
+
     const {
       propertyId,
       deductionMode,

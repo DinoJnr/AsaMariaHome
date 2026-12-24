@@ -20,6 +20,7 @@ import {
   Plus,
   Trash2,
   AlertCircle,
+  ClipboardList,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { getMyActivitiesApi } from '../../api/users/escrow.api';
@@ -43,6 +44,9 @@ export function AsaMariaActiveRentalsPage() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [pinRequest, setPinRequest] = useState(null);
+
+  // Maintenance History Modal State (prevents card expansion)
+  const [historyBooking, setHistoryBooking] = useState(null);
 
   // Maintenance Request Modal State (Residential Rental Only)
   const [maintenanceBooking, setMaintenanceBooking] = useState(null);
@@ -254,6 +258,13 @@ export function AsaMariaActiveRentalsPage() {
     return 'bg-sky-50 text-sky-700 border-sky-200';
   };
 
+  // Tickets for the currently open Maintenance History modal
+  const activeHistoryTickets = historyBooking
+    ? maintenanceTickets.filter(
+        (t) => String(t.activity?._id || t.activity) === String(historyBooking.activityId)
+      )
+    : [];
+
   return (
     <div className="space-y-8 pb-16 max-w-7xl mx-auto">
       {/* 1. HEADER HERO */}
@@ -371,7 +382,7 @@ export function AsaMariaActiveRentalsPage() {
                       </span>
                     </div>
 
-                    {/* Booking Details */}
+                    {/* Booking Details (Fixed compact height — tickets open in modal) */}
                     <div className="flex-1 p-6 flex flex-col justify-between space-y-6">
                       <div>
                         <div className="flex flex-wrap items-start justify-between gap-3 mb-2">
@@ -427,56 +438,6 @@ export function AsaMariaActiveRentalsPage() {
                             </p>
                           </div>
                         </div>
-
-                        {/* ACTIVE MAINTENANCE TICKETS FOR THIS RESIDENTIAL RENTAL */}
-                        {isResidentialRental && bookingTickets.length > 0 && (
-                          <div className="mt-4 space-y-2">
-                            <span className="text-[10px] font-mono font-bold uppercase text-slate-400 block">
-                              Active Apartment Maintenance Requests ({bookingTickets.length})
-                            </span>
-                            {bookingTickets.map((t) => (
-                              <div
-                                key={t._id}
-                                className="p-3 rounded-2xl bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-                              >
-                                <div className="flex items-start gap-3">
-                                  {t.tenantFaultPhotos?.[0] && (
-                                    <img
-                                      src={t.tenantFaultPhotos[0]}
-                                      alt="Fault"
-                                      className="w-11 h-11 rounded-xl object-cover border border-slate-700 shrink-0"
-                                    />
-                                  )}
-                                  <div>
-                                    <div className="flex items-center gap-2">
-                                      <span className="font-mono font-bold text-amber-400">
-                                        {t.ticketId}
-                                      </span>
-                                      <span className="font-bold text-white">{t.issueCategory}</span>
-                                    </div>
-                                    <p className="text-[11px] text-slate-300 line-clamp-1 mt-0.5">
-                                      {t.description}
-                                    </p>
-                                    <span className="text-[10px] font-mono text-slate-400">
-                                      Agent:{' '}
-                                      {t.assignedWorker?.companyName ||
-                                        t.assignedWorker?.name ||
-                                        'Pending Admin Dispatch'}
-                                    </span>
-                                  </div>
-                                </div>
-
-                                <span
-                                  className={`px-2.5 py-1 rounded-full border text-[10px] font-mono font-bold self-start sm:self-center whitespace-nowrap ${getTicketBadge(
-                                    t.status
-                                  )}`}
-                                >
-                                  {t.status.replace(/_/g, ' ')}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
                       </div>
 
                       {/* Bottom Action Ribbon */}
@@ -496,6 +457,17 @@ export function AsaMariaActiveRentalsPage() {
                             <Key className="w-3.5 h-3.5 text-brand-600" />
                             Digital Key Pass
                           </button>
+
+                          {/* Compact pill to open Maintenance Requests modal */}
+                          {isResidentialRental && bookingTickets.length > 0 && (
+                            <button
+                              onClick={() => setHistoryBooking(booking)}
+                              className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors"
+                            >
+                              <ClipboardList className="w-3.5 h-3.5 text-amber-400" />
+                              Maintenance ({bookingTickets.length})
+                            </button>
+                          )}
                         </div>
 
                         {/* Right Dynamic Action */}
@@ -559,6 +531,101 @@ export function AsaMariaActiveRentalsPage() {
               );
             })
           )}
+        </div>
+      )}
+
+      {/* MAINTENANCE HISTORY MODAL (Keeps rental cards compact) */}
+      {historyBooking && (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-md flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[88vh] flex flex-col shadow-2xl border border-slate-100 overflow-hidden">
+            {/* Modal Header */}
+            <div className="p-6 border-b border-slate-100 flex items-center justify-between gap-4 shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
+                  <ClipboardList className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-extrabold text-slate-900">
+                    Maintenance Requests ({activeHistoryTickets.length})
+                  </h3>
+                  <p className="text-xs text-slate-500">{historyBooking.title}</p>
+                </div>
+              </div>
+
+              <button
+                onClick={() => setHistoryBooking(null)}
+                className="p-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Scrollable Ticket List */}
+            <div className="p-6 overflow-y-auto space-y-3 flex-1">
+              {activeHistoryTickets.length === 0 ? (
+                <p className="text-xs text-slate-500 text-center py-8">
+                  No maintenance requests submitted for this apartment yet.
+                </p>
+              ) : (
+                activeHistoryTickets.map((t) => (
+                  <div
+                    key={t._id}
+                    className="p-4 rounded-2xl bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="flex items-start gap-3">
+                      {t.tenantFaultPhotos?.[0] && (
+                        <img
+                          src={t.tenantFaultPhotos[0]}
+                          alt="Fault"
+                          className="w-12 h-12 rounded-xl object-cover border border-slate-700 shrink-0"
+                        />
+                      )}
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-amber-400">
+                            {t.ticketId}
+                          </span>
+                          <span className="font-bold text-white">{t.issueCategory}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-300">{t.description}</p>
+                        <span className="text-[10px] font-mono text-slate-400 block">
+                          Agent:{' '}
+                          {t.assignedWorker?.companyName ||
+                            t.assignedWorker?.name ||
+                            'Pending Admin Dispatch'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <span
+                      className={`px-2.5 py-1 rounded-full border text-[10px] font-mono font-bold self-start sm:self-center whitespace-nowrap ${getTicketBadge(
+                        t.status
+                      )}`}
+                    >
+                      {t.status.replace(/_/g, ' ')}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            {historyBooking.status === 'Active Tenancy' && (
+              <div className="p-4 border-t border-slate-100 bg-slate-50 shrink-0 flex justify-end">
+                <button
+                  onClick={() => {
+                    const target = historyBooking;
+                    setHistoryBooking(null);
+                    setMaintenanceBooking(target);
+                  }}
+                  className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition-all"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  New Maintenance Request
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

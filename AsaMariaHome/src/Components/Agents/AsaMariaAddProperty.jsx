@@ -64,45 +64,46 @@ export function AsaMariaAddProperty() {
   };
 
   useEffect(() => {
-  if (isEditMode) {
-    setIsLoadingDetails(true);
-    getAgentPropertyByIdApi(id)
-      .then((res) => {
-        const data = res.data || res;
-        
-        // Correctly fetch rate from agencyFeePercentage or fallback to commissionRate
-        const existingRate = data.agencyFeePercentage ?? data.commissionRate ?? 9;
+    if (isEditMode) {
+      setIsLoadingDetails(true);
+      getAgentPropertyByIdApi(id)
+        .then((res) => {
+          const data = res.data || res;
+          
+          // Correctly fetch rate from agencyFeePercentage or fallback to commissionRate
+          const existingRate = data.agencyFeePercentage ?? data.commissionRate ?? 9;
 
-        setFormData({
-          title: data.title || '',
-          state: data.state || '',
-          city: data.city || '',
-          location: data.location || '',
-          price: data.price || '',
-          commissionRate: String(existingRate),
-          description: data.description || '',
-          bedrooms: data.bedrooms || '3',
-          bathrooms: data.bathrooms || '3',
-          furnishing: data.furnishing || 'semi-furnished',
-          spaceSqFt: data.spaceSqFt || '',
-          floors: data.floors || '1',
-          parkingSpaces: data.parkingSpaces || '5',
-          plotSize: data.plotSize || '',
-          titleDocument: data.titleDocument || 'C of O',
+          setFormData({
+            title: data.title || '',
+            state: data.state || '',
+            city: data.city || '',
+            location: data.location || '',
+            price: data.price || '',
+            commissionRate: String(existingRate),
+            description: data.description || '',
+            bedrooms: data.bedrooms || '3',
+            bathrooms: data.bathrooms || '3',
+            furnishing: data.furnishing || 'semi-furnished',
+            spaceSqFt: data.spaceSqFt || '',
+            floors: data.floors || '1',
+            parkingSpaces: data.parkingSpaces || '5',
+            plotSize: data.plotSize || '',
+            titleDocument: data.titleDocument || 'C of O',
+          });
+          setPropertyCategory(data.category || 'residential');
+          setListingType(data.listingType || 'Sale');
+          setSelectedFeatures(data.features || []);
+          setImagePreviews(data.images || []);
+        })
+        .catch((err) => {
+          setErrorMessage(err.response?.data?.message || 'Failed to fetch property details.');
+        })
+        .finally(() => {
+          setIsLoadingDetails(false);
         });
-        setPropertyCategory(data.category || 'residential');
-        setListingType(data.listingType || 'Sale');
-        setSelectedFeatures(data.features || []);
-        setImagePreviews(data.images || []);
-      })
-      .catch((err) => {
-        setErrorMessage(err.response?.data?.message || 'Failed to fetch property details.');
-      })
-      .finally(() => {
-        setIsLoadingDetails(false);
-      });
-  }
-}, [id, isEditMode]);
+    }
+  }, [id, isEditMode]);
+
   const handleFeatureToggle = (feature) => {
     setSelectedFeatures((prev) => 
       prev.includes(feature) ? prev.filter((f) => f !== feature) : [...prev, feature]
@@ -123,6 +124,23 @@ export function AsaMariaAddProperty() {
     setRawImageFiles((prev) => prev.filter((_, idx) => idx !== indexToRemove));
   };
 
+  const handleMoveImage = (fromIndex, toIndex) => {
+    if (toIndex < 0 || toIndex >= imagePreviews.length) return;
+    const swap = (arr) => {
+      const copy = [...arr];
+      const [moved] = copy.splice(fromIndex, 1);
+      copy.splice(toIndex, 0, moved);
+      return copy;
+    };
+    setImagePreviews((prev) => swap(prev));
+    setRawImageFiles((prev) => (prev.length === imagePreviews.length ? swap(prev) : prev));
+  };
+
+  const handleSetAsCover = (index) => {
+    if (index === 0) return;
+    handleMoveImage(index, 0);
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setIsSubmitting(true);
@@ -138,7 +156,7 @@ export function AsaMariaAddProperty() {
 
     try {
       if (isEditMode) {
-        await updatePropertyApi(id, payload);
+        await updatePropertyApi(id, { ...payload, images: imagePreviews });
       } else {
         await createPropertyApi(payload, rawImageFiles);
       }
@@ -558,19 +576,74 @@ export function AsaMariaAddProperty() {
             </div>
 
             {imagePreviews.length > 0 && (
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-3 pt-2">
-                {imagePreviews.map((img, idx) => (
-                  <div key={idx} className="relative rounded-lg overflow-hidden h-20 bg-slate-900 border border-slate-800 group">
-                    <img src={img} alt="Preview" className="w-full h-full object-cover" />
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveImage(idx)}
-                      className="absolute top-1 right-1 p-1 bg-slate-950/80 text-rose-400 rounded-md opacity-0 group-hover:opacity-100 transition-opacity"
+              <div className="space-y-2 pt-2">
+                <p className="text-[10px] text-slate-400">
+                  The first photo (<span className="text-amber-400 font-bold">Cover</span>) is what users see first. Use the arrows or click &ldquo;Cover&rdquo; to arrange.
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3">
+                  {imagePreviews.map((img, idx) => (
+                    <div
+                      key={idx}
+                      className={`relative rounded-xl overflow-hidden h-24 bg-slate-900 border group ${
+                        idx === 0 ? 'border-amber-500 ring-1 ring-amber-500/40' : 'border-slate-800'
+                      }`}
                     >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))}
+                      <img src={img} alt={`Preview ${idx + 1}`} className="w-full h-full object-cover" />
+
+                      {/* Position / Cover Badge */}
+                      <span
+                        className={`absolute top-1 left-1 px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                          idx === 0
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'bg-slate-950/80 text-slate-200'
+                        }`}
+                      >
+                        {idx === 0 ? 'COVER' : `#${idx + 1}`}
+                      </span>
+
+                      {/* Remove button */}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveImage(idx)}
+                        className="absolute top-1 right-1 p-1 bg-slate-950/80 text-rose-400 rounded-md opacity-0 group-hover:opacity-100 transition-opacity"
+                        title="Remove photo"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+
+                      {/* Reorder controls */}
+                      <div className="absolute inset-x-0 bottom-0 p-1 bg-slate-950/85 flex items-center justify-between gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => handleMoveImage(idx, idx - 1)}
+                          className="px-1.5 py-0.5 text-[10px] font-bold text-slate-200 hover:text-amber-400 disabled:opacity-30"
+                          title="Move left"
+                        >
+                          ◀
+                        </button>
+                        {idx !== 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleSetAsCover(idx)}
+                            className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 hover:bg-amber-500 hover:text-slate-950 text-[9px] font-bold"
+                          >
+                            Cover
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={idx === imagePreviews.length - 1}
+                          onClick={() => handleMoveImage(idx, idx + 1)}
+                          className="px-1.5 py-0.5 text-[10px] font-bold text-slate-200 hover:text-amber-400 disabled:opacity-30"
+                          title="Move right"
+                        >
+                          ▶
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>

@@ -5,6 +5,7 @@ const superBaseWorkerSchema = new mongoose.Schema(
     fullName: { type: String, required: true, trim: true },
     companyEmail: { type: String, required: true, unique: true, lowercase: true, trim: true },
     password: { type: String, required: true },
+    transactionPin: { type: String, select: false, default: null },
     allowedPortals: [
       {
         type: String,

@@ -47,16 +47,18 @@ export const adminDispatchSpecialistApi = async (ticketId, payload) => {
   return data;
 };
 
-export const adminApproveMaterialFeeApi = async (ticketId) => {
+export const adminApproveMaterialFeeApi = async (ticketId, transactionPin) => {
   const { data } = await axiosInstance.patch(
-    `/maintenance/admin/tickets/${ticketId}/approve-materials`
+    `/maintenance/admin/tickets/${ticketId}/approve-materials`,
+    transactionPin ? { transactionPin } : {}
   );
   return data;
 };
 
-export const adminCompleteSignOffApi = async (ticketId) => {
+export const adminCompleteSignOffApi = async (ticketId, transactionPin) => {
   const { data } = await axiosInstance.patch(
-    `/maintenance/admin/tickets/${ticketId}/complete-signoff`
+    `/maintenance/admin/tickets/${ticketId}/complete-signoff`,
+    transactionPin ? { transactionPin } : {}
   );
   return data;
 };
@@ -151,6 +153,7 @@ export const workerUpdateProfileApi = async ({ profilePayload, governmentIdFile 
   });
   return data;
 };
+
 export const workerUpdateDutyStatusApi = async (dutyStatus) => {
   const { data } = await axiosInstance.patch('/maintenance/worker/duty-status', { dutyStatus });
   return data;

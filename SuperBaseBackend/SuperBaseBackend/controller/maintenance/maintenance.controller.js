@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import {SuperBaseWorker} from '../../models/superbaseadmin/SuperBaseWorker.model.js'; // adjust path if different
 import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
 import Activity from '../../models/user/Activity.model.js';
 import User from '../../models/auth/User.model.js';
@@ -32,6 +33,44 @@ const normalizeTradeKey = (str = '') => {
   if (s.includes('sanit') || s.includes('clean') || s.includes('waste') || s.includes('sewage') || s.includes('pest')) return 'sanitation';
   return 'general';
 };
+
+// Verify logged-in staff member's 4-digit Transaction PIN
+async function verifyStaffPin(req, res) {
+  const pin = String(req.body?.transactionPin || '').trim();
+  if (!/^\d{4}$/.test(pin)) {
+    res.status(400).json({
+      success: false,
+      message: 'Please enter your valid 4-digit Transaction PIN.',
+    });
+    return false;
+  }
+
+  const staff = await SuperBaseWorker.findOne({
+    $or: [
+      ...(req.user?._id ? [{ _id: req.user._id }] : []),
+      ...(req.user?.email ? [{ companyEmail: req.user.email.toLowerCase() }] : []),
+    ],
+  }).select('+transactionPin');
+
+  if (!staff || !staff.transactionPin) {
+    res.status(400).json({
+      success: false,
+      message: 'No Transaction PIN is set for your account. Set one in Super Base Access Control first.',
+    });
+    return false;
+  }
+
+  const isMatch = await bcrypt.compare(pin, staff.transactionPin);
+  if (!isMatch) {
+    res.status(403).json({
+      success: false,
+      message: 'Incorrect Transaction PIN. Please try again.',
+    });
+    return false;
+  }
+
+  return true;
+}
 
 async function getOrCreateWorkforceWallet(worker) {
   let wallet = await PartnerFinanceWallet.findOne({ partnerId: worker._id });
@@ -355,12 +394,16 @@ export const adminDispatchSpecialist = async (req, res, next) => {
 /**
  * PATCH /maintenance/admin/tickets/:id/approve-materials
  * Admin calls tenant to verify quotation & authorizes Finance material disbursement:
- * 1. Deducts materialSubtotal from the tenant's Activity.cautionFee
- * 2. Unlocks the ticket to MATERIAL_FUNDED_PURCHASING
- * 3. Does NOT add materialSubtotal to the artisan's availableBalance
+ * 1. Verifies staff 4-digit Transaction PIN
+ * 2. Deducts materialSubtotal from the tenant's Activity.cautionFee
+ * 3. Unlocks the ticket to MATERIAL_FUNDED_PURCHASING
+ * 4. Does NOT add materialSubtotal to the artisan's availableBalance
  */
 export const adminApproveMaterialFee = async (req, res, next) => {
   try {
+    const pinOk = await verifyStaffPin(req, res);
+    if (!pinOk) return;
+
     const { id } = req.params;
     const ticket = await MaintenanceTicket.findById(id)
       .populate('assignedWorker')
@@ -414,12 +457,16 @@ export const adminApproveMaterialFee = async (req, res, next) => {
 /**
  * PATCH /maintenance/admin/tickets/:id/complete-signoff
  * Admin confirms satisfaction with tenant by phone and marks job complete:
- * 1. Deducts remaining workmanship (or total if materials were not yet deducted) from tenant's Activity.cautionFee
- * 2. Automatically credits netWorkmanship (gross - 5% platform fee) into specialist's PartnerFinanceWallet
- * 3. Logs OutwardTransaction audit record in Finance Console
+ * 1. Verifies staff 4-digit Transaction PIN
+ * 2. Deducts remaining workmanship (or total if materials were not yet deducted) from tenant's Activity.cautionFee
+ * 3. Automatically credits netWorkmanship (gross - 5% platform fee) into specialist's PartnerFinanceWallet
+ * 4. Logs OutwardTransaction audit record in Finance Console
  */
 export const adminCompleteAndAutoPayWorkmanship = async (req, res, next) => {
   try {
+    const pinOk = await verifyStaffPin(req, res);
+    if (!pinOk) return;
+
     const { id } = req.params;
     const ticket = await MaintenanceTicket.findById(id)
       .populate('assignedWorker')
@@ -760,10 +807,6 @@ export const workerSubmitCompletionProof = async (req, res, next) => {
  * POST /maintenance/worker/wallet/withdraw
  * Specialist requests a withdrawal from PartnerFinanceWallet -> creates FinancePayoutRequest.
  * Balance is deducted ONCE by Finance when marking the request PAID (avoids double-deduction).
- */
-/**
- * POST /maintenance/worker/wallet/withdraw
- * Specialist requests a withdrawal from PartnerFinanceWallet -> creates FinancePayoutRequest.
  * Protected by the artisan's 4-digit transactionPin.
  */
 export const workerRequestWithdrawal = async (req, res, next) => {

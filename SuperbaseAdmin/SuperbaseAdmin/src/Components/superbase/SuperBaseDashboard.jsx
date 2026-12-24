@@ -30,6 +30,15 @@ const CATS = [
 ];
 
 const num = (v) => Number(v) || 0;
+const getTxProfit = (t) =>
+  num(
+    t?.platformFee ??
+      t?.profit ??
+      t?.commission ??
+      t?.platformCut ??
+      t?.serviceCharge ??
+      t?.asaMariaFee
+  );
 const naira = (n) => '₦' + Math.round(num(n)).toLocaleString('en-NG');
 const short = (n) => {
   n = num(n);
@@ -129,7 +138,7 @@ function downloadAudit({ range, partners, workers, userList, transactions, payou
         t.title || t.description,
         t.category || '',
         num(t.amount),
-        num(t.platformFee),
+        getTxProfit(t),
         t.type || '',
         t.status || 'Completed',
         t.createdAt || '',
@@ -395,10 +404,7 @@ export default function SuperBaseDashboard({ loaders = {} }) {
     const txGrossInflow = inflowTx.reduce((a, t) => a + num(t.amount), 0);
 
     // Sum AsaMaria's retained service charges & commissions across all transactions
-    const txExplicitProfit = allTransactions.reduce(
-      (a, t) => a + num(t.platformFee ?? t.profit ?? t.commission),
-      0
-    );
+    const txExplicitProfit = allTransactions.reduce((a, t) => a + getTxProfit(t), 0);
 
     const pendingPayoutRows = externalPayouts.length
       ? externalPayouts
@@ -428,9 +434,10 @@ export default function SuperBaseDashboard({ loaders = {} }) {
     const totalUnpaidLiabilities =
       partnerPending + partnerWallet + externalPayoutsTotal + escrowLocked + userWallet;
 
+    // Use the higher of backend summary profit or live summed transaction cuts
     const netPlatformProfit =
       range === 'ALL_TIME' && finSummary
-        ? num(finSummary.netPlatformProfit)
+        ? Math.max(num(finSummary.netPlatformProfit), txExplicitProfit)
         : txExplicitProfit;
 
     // Agent Sign-Up Trend & Status Fallback
@@ -464,7 +471,7 @@ export default function SuperBaseDashboard({ loaders = {} }) {
       const key = dt.toISOString().slice(0, 7);
       if (!txMonths[key]) txMonths[key] = { inflow: 0, payout: 0, profit: 0 };
       const amt = num(t.amount);
-      const prof = num(t.platformFee ?? t.profit ?? t.commission);
+      const prof = getTxProfit(t);
 
       if (t.flowDirection === 'INFLOW' || t.type === 'credit') {
         txMonths[key].inflow += amt;

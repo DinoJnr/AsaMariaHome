@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import TransactionPinModal from '../TransactiionModal/TransactionPinModal';
 import {
   fetchFinancialDashboardApi,
-  createFinancePayoutApi,
   updateFinancePayoutStageApi,
 } from '../../api/financeApi/finance.api';
 
@@ -53,20 +53,13 @@ export default function AsaMariaFinancialDashboard() {
   const [withdrawals, setWithdrawals] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
-  const [submitting, setSubmitting] = useState(false);
 
   const [stageFilter, setStageFilter] = useState('ALL');
   const [streamFilter, setStreamFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
-  const [isModalOpen, setIsModalOpen] = useState(false);
 
-  const [formData, setFormData] = useState({
-    streamId: 'agent-fee',
-    beneficiaryName: '',
-    accountDetails: '',
-    requestedAmount: '',
-    notes: '',
-  });
+  // Transaction PIN Modal state
+  const [pinTarget, setPinTarget] = useState(null);
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -87,44 +80,10 @@ export default function AsaMariaFinancialDashboard() {
     loadDashboard();
   }, [loadDashboard]);
 
-  const handleAdvanceStage = async (id, nextStage) => {
-    if (!nextStage) return;
-    try {
-      await updateFinancePayoutStageApi(id, nextStage);
-      await loadDashboard();
-    } catch (err) {
-      alert(err?.response?.data?.message || 'Failed to update payout stage.');
-    }
-  };
-
-  const handleCreateWithdrawal = async (e) => {
-    e.preventDefault();
-    const numericAmount = Number(formData.requestedAmount);
-    if (!formData.beneficiaryName || !formData.accountDetails || !numericAmount) return;
-
-    try {
-      setSubmitting(true);
-      await createFinancePayoutApi({
-        streamId: formData.streamId,
-        beneficiaryName: formData.beneficiaryName,
-        accountDetails: formData.accountDetails,
-        requestedAmount: numericAmount,
-        notes: formData.notes || 'Standard escrow payout request',
-      });
-      setFormData({
-        streamId: 'agent-fee',
-        beneficiaryName: '',
-        accountDetails: '',
-        requestedAmount: '',
-        notes: '',
-      });
-      setIsModalOpen(false);
-      await loadDashboard();
-    } catch (err) {
-      alert(err?.response?.data?.message || 'Failed to initiate payout request.');
-    } finally {
-      setSubmitting(false);
-    }
+  const handleConfirmPin = async (pin) => {
+    if (!pinTarget) return;
+    await updateFinancePayoutStageApi(pinTarget.item.id, pinTarget.nextStage, pin);
+    await loadDashboard();
   };
 
   const filteredWithdrawals = withdrawals.filter((w) => {
@@ -166,13 +125,6 @@ export default function AsaMariaFinancialDashboard() {
               Multi-stream escrow balances and 3-stage withdrawal workflow (Initiated → In Progress → Paid)
             </p>
           </div>
-
-          <button
-            onClick={() => setIsModalOpen(true)}
-            className="self-start md:self-auto bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold text-sm px-5 py-3 rounded-lg transition shadow-sm cursor-pointer"
-          >
-            + Initiate New Withdrawal
-          </button>
         </div>
       </header>
 
@@ -381,7 +333,10 @@ export default function AsaMariaFinancialDashboard() {
                         <td className="py-4 px-5 text-right">
                           <button
                             disabled={!st.nextStage}
-                            onClick={() => handleAdvanceStage(item.id, st.nextStage)}
+                            onClick={() =>
+                              st.nextStage &&
+                              setPinTarget({ item, nextStage: st.nextStage, label: st.actionLabel })
+                            }
                             className={`text-xs font-bold px-3.5 py-2 rounded-lg transition ${st.btnStyle} ${
                               st.nextStage ? 'cursor-pointer' : ''
                             }`}
@@ -399,116 +354,24 @@ export default function AsaMariaFinancialDashboard() {
         </section>
       </main>
 
-      {/* New Withdrawal Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-stone-200 rounded-2xl max-w-lg w-full p-6 shadow-xl">
-            <div className="flex items-center justify-between pb-4 border-b border-stone-200">
-              <h3 className="text-lg font-bold text-stone-900">Initiate Escrow Withdrawal</h3>
-              <button
-                onClick={() => setIsModalOpen(false)}
-                className="text-stone-400 hover:text-stone-900 font-bold text-lg cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateWithdrawal} className="mt-5 space-y-4">
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-stone-600 mb-1">
-                  Fee / Escrow Stream
-                </label>
-                <select
-                  value={formData.streamId}
-                  onChange={(e) => setFormData({ ...formData, streamId: e.target.value })}
-                  className="w-full border border-stone-300 rounded-lg px-3.5 py-2.5 text-sm bg-[#FAF8F5]"
-                >
-                  {streams.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-stone-600 mb-1">
-                  Beneficiary Name / Entity
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g., Adewale & Co. Legal Practitioners"
-                  value={formData.beneficiaryName}
-                  onChange={(e) => setFormData({ ...formData, beneficiaryName: e.target.value })}
-                  className="w-full border border-stone-300 rounded-lg px-3.5 py-2.5 text-sm"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-stone-600 mb-1">
-                    Bank & Account Number
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g., GTBank ••• 9012"
-                    value={formData.accountDetails}
-                    onChange={(e) => setFormData({ ...formData, accountDetails: e.target.value })}
-                    className="w-full border border-stone-300 rounded-lg px-3.5 py-2.5 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-stone-600 mb-1">
-                    Amount (NGN)
-                  </label>
-                  <input
-                    type="number"
-                    min="100"
-                    required
-                    placeholder="500000"
-                    value={formData.requestedAmount}
-                    onChange={(e) => setFormData({ ...formData, requestedAmount: e.target.value })}
-                    className="w-full border border-stone-300 rounded-lg px-3.5 py-2.5 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-stone-600 mb-1">
-                  Payment Narration / Property Ref
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g., Caution refund for Unit 4B Lekki"
-                  value={formData.notes}
-                  onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-                  className="w-full border border-stone-300 rounded-lg px-3.5 py-2.5 text-sm"
-                />
-              </div>
-
-              <div className="pt-3 flex items-center justify-end gap-3 border-t border-stone-200">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2.5 text-sm font-semibold text-stone-600 hover:text-stone-900 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="px-5 py-2.5 text-sm font-bold bg-stone-950 hover:bg-stone-800 text-white rounded-lg cursor-pointer disabled:opacity-50"
-                >
-                  {submitting ? 'Creating...' : 'Create as Initiated'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <TransactionPinModal
+        open={Boolean(pinTarget)}
+        onClose={() => setPinTarget(null)}
+        onConfirm={handleConfirmPin}
+        title={pinTarget?.nextStage === 'PAID' ? 'Authorize Payout (Paid)' : 'Advance Payout Stage'}
+        description="Enter your 4-digit staff Transaction PIN to confirm this treasury action."
+        confirmLabel={pinTarget?.nextStage === 'PAID' ? 'Mark as Paid' : 'Confirm'}
+        details={
+          pinTarget
+            ? [
+                { label: 'Reference', value: pinTarget.item.id },
+                { label: 'Stream', value: pinTarget.item.streamTitle },
+                { label: 'Beneficiary', value: pinTarget.item.beneficiary },
+                { label: 'Amount', value: NGN(pinTarget.item.amount) },
+              ]
+            : []
+        }
+      />
     </div>
   );
 }
