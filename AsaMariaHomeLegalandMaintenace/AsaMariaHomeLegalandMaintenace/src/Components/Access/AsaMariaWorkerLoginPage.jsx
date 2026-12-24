@@ -178,7 +178,7 @@ export function AsaMariaWorkerLoginPage() {
                     Password
                   </label>
                   <Link
-                    to="/forgot-password"
+                    to={`/forgot-password?role=${role}`}
                     className="text-xs font-medium text-emerald-400 hover:text-emerald-300 transition-colors"
                   >
                     Forgot password?

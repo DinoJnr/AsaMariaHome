@@ -3,6 +3,7 @@ import "./App.css";
 import { BrowserRouter, Route, Routes, Navigate } from "react-router-dom";
 import { AsaMariaAdminBuildHomeLanding } from "./Components/ConsultingConstructionFirm/AsaMariaAdminBuildHomeLanding";
 import { AsaMariaAdminBuildHomeAuth } from "./Components/ConsultingConstructionFirm/AsaMariaAdminBuildHomeAuth";
+import ForgotPasswordFlow from "./Components/forgot-password/ForgotPasswordFlow";
 import { AsaMariaAdminBuildHomeLayout } from "./Components/ConsultingConstructionFirm/AsaMariaAdminBuildHomeLayout";
 import { AsaMariaDashboardOverview } from "./Components/ConsultingConstructionFirm/AsaMariaDashboardOverview";
 import { AsaMariaConsultingRequests } from "./Components/ConsultingConstructionFirm/AsaMariaConsultingRequests";
@@ -92,6 +93,15 @@ function App() {
             ) : (
               <AsaMariaAdminBuildHomeAuth onAuthSuccess={handleAuthSuccess} />
             )
+          }
+        />
+        <Route
+          path="/forgot-password"
+          element={
+            <ForgotPasswordFlow
+              roleLabel="Construction Partner"
+              onBackToLogin={() => (window.location.href = "/auth")}
+            />
           }
         />
 

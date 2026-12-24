@@ -15,6 +15,20 @@ import { AsaMariaHomeNotificationsPage } from "./Components/Users/AsaMariaHomeNo
 import { AsaMariaUserProfilePage } from "./Components/Users/AsaMariaUserProfilePage";
 import { AsaMariaLoginPage } from "./Components/Users/AsaMariaLoginPage";
 import { AsaMariaRegisterPage } from "./Components/Users/AsaMariaRegisterPage";
+import ForgotPasswordFlow from "./Components/forgot-password/ForgotPasswordFlow";
+import { useNavigate } from "react-router-dom";
+
+function ForgotPasswordRoute() {
+  const navigate = useNavigate();
+
+  return (
+    <ForgotPasswordFlow
+      roleLabel="User Account"
+      brandName="AsaMaria"
+      onBackToLogin={() => navigate("/login")}
+    />
+  );
+}
 
 // Agent Components
 import { AsaMariaAgentDashboard } from "./Components/Agents/AsaMariaAgentDashboard";
@@ -36,6 +50,7 @@ function App() {
       <Routes>
         <Route path="/login" element={<AsaMariaLoginPage />} />
         <Route path="/signup" element={<AsaMariaRegisterPage />} />
+        <Route path="/forgot-password" element={<ForgotPasswordRoute />} />
         
         {/* Layout Wrapper: User Sidebar/Navbar */}
         <Route element={<AsaMariaHomeSidebarNavbar />}>

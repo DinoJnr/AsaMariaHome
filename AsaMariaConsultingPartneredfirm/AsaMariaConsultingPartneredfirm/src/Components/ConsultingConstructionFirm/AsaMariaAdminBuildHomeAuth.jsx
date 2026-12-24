@@ -4,6 +4,8 @@ import {
   ArrowLeft,
   Mail,
   Lock,
+  Eye,
+  EyeOff,
   ShieldCheck,
   Building2,
   FileText,
@@ -21,6 +23,7 @@ import {
 export function AsaMariaAdminBuildHomeAuth({ onAuthSuccess }) {
   const navigate = useNavigate();
   const [isSignUp, setIsSignUp] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
 
@@ -236,21 +239,43 @@ export function AsaMariaAdminBuildHomeAuth({ onAuthSuccess }) {
           </div>
 
           <div className="space-y-1">
-            <label className="text-[11px] font-mono text-slate-300">
-              Password
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="text-[11px] font-mono text-slate-300">
+                Password
+              </label>
+              {!isSignUp && (
+                <Link
+                  to="/forgot-password?role=CONSTRUCTION"
+                  className="text-[11px] font-mono font-bold text-amber-400 hover:text-amber-300 transition-colors"
+                >
+                  Forgot password?
+                </Link>
+              )}
+            </div>
             <div className="relative">
               <Lock className="w-4 h-4 absolute left-3.5 top-3 text-slate-500" />
               <input
-                type="password"
+                type={showPassword ? "text" : "password"}
                 required
                 placeholder="••••••••••••"
                 value={formData.password}
                 onChange={(e) =>
                   setFormData({ ...formData, password: e.target.value })
                 }
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:border-amber-500 outline-none font-mono"
+                className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:border-amber-500 outline-none font-mono"
               />
+              <button
+                type="button"
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                onClick={() => setShowPassword((prev) => !prev)}
+                className="absolute right-3.5 top-2.5 text-slate-500 hover:text-slate-300 transition-colors cursor-pointer"
+              >
+                {showPassword ? (
+                  <EyeOff className="w-4 h-4" />
+                ) : (
+                  <Eye className="w-4 h-4" />
+                )}
+              </button>
             </div>
           </div>
 

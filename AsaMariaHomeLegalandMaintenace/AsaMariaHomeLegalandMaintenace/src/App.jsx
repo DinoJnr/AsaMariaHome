@@ -6,6 +6,7 @@ import "./App.css";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AsaMariaWorkerRegisterPage } from "./Components/Access/AsaMariaWorkerRegisterPage";
 import { AsaMariaWorkerLoginPage } from "./Components/Access/AsaMariaWorkerLoginPage";
+import ForgotPasswordFlow from "./Components/forgot-password/ForgotPasswordFlow";
 import { AuthProvider } from "./Components/context/AuthContext";
 import { AsaMariaPartnerLandingPage } from "./Components/Access/AsaMariaPartnerLandingPage";
 import { AsaMariaLegalLayout } from "./Components/Legal/AsaMariaLegalLayout";
@@ -40,6 +41,10 @@ function App() {
         <Route
           path="/partner/login"
           element={<AsaMariaWorkerLoginPage></AsaMariaWorkerLoginPage>}
+        ></Route>
+        <Route
+          path="/forgot-password"
+          element={<ForgotPasswordFlow roleLabel="Legal / Field Ops" />}
         ></Route>
 
         {/* LEGAL LAYOUT */}
@@ -91,7 +96,6 @@ function App() {
           <Route path="/fieldwork/collation" element={<AsaMariaMaterialCollation></AsaMariaMaterialCollation>}></Route>
           <Route path="/fieldwork/wallet" element={<ArtisanWalletDashboard></ArtisanWalletDashboard>}></Route>
           <Route path="/fieldwork/profile" element={<AsaMariaFieldworkProfile></AsaMariaFieldworkProfile>}></Route>
-
         </Route>
       </Routes>
     </BrowserRouter>

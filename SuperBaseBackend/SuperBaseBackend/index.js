@@ -32,6 +32,7 @@ import superBaseroutes from './routes/superbaseadmin/superBase.routes.js';
 import buildConsultingRoutes from './routes/build/buildConsulting.routes.js';
 import financeRoutes from './routes/finance/finance.routes.js';
 import maintenanceProfileRoutes from './routes/maintenance/maintenanceProfile.routes.js';
+import forgotPasswordRoutes from "./routes/forgotPassword/forgotPassword.routes.js";
 import { protect } from './middlewares/auth.middleware.js';
 import { errorHandler } from './utils/error.js';
 
@@ -144,6 +145,10 @@ app.use("/superbase", superBaseroutes);
 app.use('/maintenance', maintenanceRoutes);
 app.use('/build-consulting', buildConsultingRoutes);
 app.use('/maintenance-profile', maintenanceProfileRoutes);
+app.use("/forgot-password", authRateLimiter, forgotPasswordRoutes);
+
+
+// inside // Routes
 
 app.use(errorHandler); // keep last
 

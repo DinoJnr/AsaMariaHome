@@ -210,7 +210,7 @@ export function AsaMariaLoginPage() {
                       Password
                     </label>
                     <Link
-                      to="/forgot-password"
+                      to={`/forgot-password?role=${role}`}
                       className="text-xs font-medium text-brand-400 hover:text-brand-300 transition-colors"
                     >
                       Forgot password?
