@@ -1,5 +1,5 @@
 import express from 'express';
-import { protect, adminOnly } from '../../middlewares/auth.middleware.js';
+import { protect, requirePortal } from '../../middlewares/auth.middleware.js';
 import upload from '../../middlewares/upload.js';
 import {
   getTenantMaintenanceOverview,
@@ -20,10 +20,11 @@ import {
   getContactInquiries,
   createContactInquiry,
   replyToContactInquiry,
-   workerUpdateDutyStatus,
+  workerUpdateDutyStatus,
 } from '../../controller/maintenance/maintenance.controller.js';
 
 const router = express.Router();
+const propertyCareAccess = requirePortal('property_care');
 
 // Public / Tenant Contact Submission
 router.post('/inquiries', createContactInquiry);
@@ -38,13 +39,13 @@ router.post(
 );
 
 // Property Care Admin Desk Routes
-router.get('/admin/overview', protect, adminOnly, getAdminPropertyCareOverview);
-router.patch('/admin/tickets/:id/decision', protect, adminOnly, adminReviewTicket);
-router.post('/admin/tickets/:id/dispatch', protect, adminOnly, adminDispatchSpecialist);
-router.patch('/admin/tickets/:id/approve-materials', protect, adminOnly, adminApproveMaterialFee);
-router.patch('/admin/tickets/:id/complete-signoff', protect, adminOnly, adminCompleteAndAutoPayWorkmanship);
-router.get('/admin/inquiries', protect, adminOnly, getContactInquiries);
-router.post('/admin/inquiries/:id/reply', protect, adminOnly, replyToContactInquiry);
+router.get('/admin/overview', protect, propertyCareAccess, getAdminPropertyCareOverview);
+router.patch('/admin/tickets/:id/decision', protect, propertyCareAccess, adminReviewTicket);
+router.post('/admin/tickets/:id/dispatch', protect, propertyCareAccess, adminDispatchSpecialist);
+router.patch('/admin/tickets/:id/approve-materials', protect, propertyCareAccess, adminApproveMaterialFee);
+router.patch('/admin/tickets/:id/complete-signoff', protect, propertyCareAccess, adminCompleteAndAutoPayWorkmanship);
+router.get('/admin/inquiries', protect, propertyCareAccess, getContactInquiries);
+router.post('/admin/inquiries/:id/reply', protect, propertyCareAccess, replyToContactInquiry);
 
 // Field Service Specialist Portal Routes
 router.get('/worker/overview', protect, getWorkerPortalOverview);

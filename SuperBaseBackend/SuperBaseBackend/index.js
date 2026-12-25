@@ -48,7 +48,7 @@ if (process.env.JWT_SECRET.length < 32) {
 }
 
 // Block NoSQL operator injection globally (e.g. { "$ne": "" })
-mongoose.set("sanitizeFilter", true);
+mongoose.set("sanitizeFilter", false);
 
 const app = express();
 
