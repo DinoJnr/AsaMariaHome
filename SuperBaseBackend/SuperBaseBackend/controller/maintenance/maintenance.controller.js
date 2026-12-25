@@ -1,10 +1,8 @@
 import crypto from 'crypto';
-import mongoose from 'mongoose';
-import {SuperBaseWorker} from '../../models/superbaseadmin/SuperBaseWorker.model.js'; // adjust path if different
+import { SuperBaseWorker } from '../../models/superbaseadmin/SuperBaseWorker.model.js';
 import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
 import Activity from '../../models/user/Activity.model.js';
 import User from '../../models/auth/User.model.js';
-import Property from '../../models/agent/Property.model.js';
 import { Workforce } from '../../models/auth/Workforce.model.js';
 import { MaintenanceTicket } from '../../models/maintenance/MaintenanceTicket.model.js';
 import { ContactInquiry } from '../../models/support/ContactInquiry.model.js';
@@ -14,7 +12,6 @@ import {
   OutwardTransaction,
 } from '../../models/finance/FinanceLedger.model.js';
 import { uploadBufferToCloudinary, uploadMultipleBuffers } from '../../utils/cloudinaryUpload.js';
-import bcrypt from 'bcryptjs';
 
 const TRADE_PREFIX = {
   plumbing: 'PLM',
@@ -35,42 +32,14 @@ const normalizeTradeKey = (str = '') => {
   return 'general';
 };
 
-// Verify logged-in staff member's 4-digit Transaction PIN
 async function verifyStaffPin(req, res) {
-  const pin = String(req.body?.transactionPin || '').trim();
-  if (!/^\d{4}$/.test(pin)) {
-    res.status(400).json({
-      success: false,
-      message: 'Please enter your valid 4-digit Transaction PIN.',
-    });
+  try {
+    await verifyTransactionPin(SuperBaseWorker, req.user?._id, req.body?.transactionPin);
+    return true;
+  } catch (error) {
+    pinErrorResponse(res, error);
     return false;
   }
-
-  const staff = await SuperBaseWorker.findOne({
-    $or: [
-      ...(req.user?._id ? [{ _id: req.user._id }] : []),
-      ...(req.user?.email ? [{ companyEmail: req.user.email.toLowerCase() }] : []),
-    ],
-  }).select('+transactionPin');
-
-  if (!staff || !staff.transactionPin) {
-    res.status(400).json({
-      success: false,
-      message: 'No Transaction PIN is set for your account. Set one in Super Base Access Control first.',
-    });
-    return false;
-  }
-
-  const isMatch = await bcrypt.compare(pin, staff.transactionPin);
-  if (!isMatch) {
-    res.status(403).json({
-      success: false,
-      message: 'Incorrect Transaction PIN. Please try again.',
-    });
-    return false;
-  }
-
-  return true;
 }
 
 async function getOrCreateWorkforceWallet(worker) {
@@ -92,11 +61,6 @@ async function getOrCreateWorkforceWallet(worker) {
 // ============================================================================
 // A. TENANT PORTAL ENDPOINTS
 // ============================================================================
-
-/**
- * GET /maintenance/tenant/overview
- * Returns tenant's active residential leases (kind: 'Rental', category: 'residential') + their maintenance tickets.
- */
 export const getTenantMaintenanceOverview = async (req, res, next) => {
   try {
     const userId = req.user._id;
@@ -131,24 +95,16 @@ export const getTenantMaintenanceOverview = async (req, res, next) => {
         status: act.status,
       }));
 
-    return res.status(200).json({
-      success: true,
-      activeLeases,
-      tickets,
-    });
+    return res.status(200).json({ success: true, activeLeases, tickets });
   } catch (error) {
     next(error);
   }
 };
 
-/**
- * POST /maintenance/tenant/requests
- * Tenant creates a new residential maintenance request with optional Cloudinary fault photos.
- */
 export const createTenantMaintenanceRequest = async (req, res, next) => {
   try {
     const userId = req.user._id;
-    const { activityId, issueCategory, urgency, description } = req.body;
+    const { activityId, issueCategory, urgency, description } = req.body || {};
 
     if (!activityId || !issueCategory || !description) {
       return res.status(400).json({
@@ -185,8 +141,8 @@ export const createTenantMaintenanceRequest = async (req, res, next) => {
     const prefix = TRADE_PREFIX[tradeKey] || 'MNT';
 
     const ticket = await MaintenanceTicket.create({
-      ticketId: `MNT-2026-${Math.floor(1000 + Math.random() * 9000)}`,
-      jobId: `JOB-${prefix}-${Math.floor(100 + Math.random() * 900)}`,
+      ticketId: `MNT-2026-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+      jobId: `JOB-${prefix}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`,
       tenant: userId,
       activity: activity._id,
       property: activity.property?._id || activity.property,
@@ -216,11 +172,6 @@ export const createTenantMaintenanceRequest = async (req, res, next) => {
 // ============================================================================
 // B. PROPERTY CARE ADMIN DESK ENDPOINTS
 // ============================================================================
-
-/**
- * GET /maintenance/admin/overview
- * Live dashboard stats, pending requests, dispatched orders, updates feed, and specialist roster.
- */
 export const getAdminPropertyCareOverview = async (req, res, next) => {
   try {
     const [rentalCount, tickets, workers, inquiries] = await Promise.all([
@@ -243,21 +194,14 @@ export const getAdminPropertyCareOverview = async (req, res, next) => {
     ]);
 
     const activeJobCounts = {};
-    tickets.forEach((t) => {
-      if (
-        t.assignedWorker &&
-        !['COMPLETED_AND_PAID', 'REJECTED_BY_ADMIN'].includes(t.status)
-      ) {
-        const wId = t.assignedWorker._id.toString();
-        activeJobCounts[wId] = (activeJobCounts[wId] || 0) + 1;
-      }
-    });
-
     const completedJobCounts = {};
     tickets.forEach((t) => {
-      if (t.assignedWorker && t.status === 'COMPLETED_AND_PAID') {
-        const wId = t.assignedWorker._id.toString();
+      if (!t.assignedWorker) return;
+      const wId = t.assignedWorker._id.toString();
+      if (t.status === 'COMPLETED_AND_PAID') {
         completedJobCounts[wId] = (completedJobCounts[wId] || 0) + 1;
+      } else if (t.status !== 'REJECTED_BY_ADMIN') {
+        activeJobCounts[wId] = (activeJobCounts[wId] || 0) + 1;
       }
     });
 
@@ -325,19 +269,12 @@ export const getAdminPropertyCareOverview = async (req, res, next) => {
   }
 };
 
-/**
- * PATCH /maintenance/admin/tickets/:id/decision
- * Admin accepts or rejects a tenant's incoming maintenance request.
- */
 export const adminReviewTicket = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    const { decision } = req.body; // 'ACCEPT' | 'REJECT'
-
-    const ticket = await MaintenanceTicket.findById(id);
+    const ticket = await MaintenanceTicket.findById(req.params.id);
     if (!ticket) return res.status(404).json({ success: false, message: 'Ticket not found.' });
 
-    if (decision === 'REJECT') {
+    if (req.body?.decision === 'REJECT') {
       ticket.status = 'REJECTED_BY_ADMIN';
     } else {
       ticket.status = 'ACCEPTED_AWAITING_DISPATCH';
@@ -351,17 +288,12 @@ export const adminReviewTicket = async (req, res, next) => {
   }
 };
 
-/**
- * POST /maintenance/admin/tickets/:id/dispatch
- * Admin dispatches or reassigns a trade-matched Workforce specialist.
- */
 export const adminDispatchSpecialist = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    const { workerId, priority, scheduledDate, adminNote } = req.body;
+    const { workerId, priority, scheduledDate, adminNote } = req.body || {};
 
     const [ticket, worker] = await Promise.all([
-      MaintenanceTicket.findById(id),
+      MaintenanceTicket.findById(req.params.id),
       Workforce.findById(workerId),
     ]);
 
@@ -369,7 +301,7 @@ export const adminDispatchSpecialist = async (req, res, next) => {
     if (!worker) return res.status(404).json({ success: false, message: 'Field specialist not found.' });
 
     ticket.assignedWorker = worker._id;
-    ticket.assignmentId = ticket.assignmentId || `ASN-2026-${Math.floor(100 + Math.random() * 900)}`;
+    ticket.assignmentId = ticket.assignmentId || `ASN-2026-${crypto.randomUUID().slice(0, 4).toUpperCase()}`;
     ticket.priority = priority || ticket.urgency || 'NORMAL';
     ticket.scheduledDate = scheduledDate || new Date().toISOString().split('T')[0];
     ticket.adminNote = adminNote || '';
@@ -392,21 +324,12 @@ export const adminDispatchSpecialist = async (req, res, next) => {
   }
 };
 
-/**
- * PATCH /maintenance/admin/tickets/:id/approve-materials
- * Admin calls tenant to verify quotation & authorizes Finance material disbursement:
- * 1. Verifies staff 4-digit Transaction PIN
- * 2. Deducts materialSubtotal from the tenant's Activity.cautionFee
- * 3. Unlocks the ticket to MATERIAL_FUNDED_PURCHASING
- * 4. Does NOT add materialSubtotal to the artisan's availableBalance
- */
 export const adminApproveMaterialFee = async (req, res, next) => {
   try {
     const pinOk = await verifyStaffPin(req, res);
     if (!pinOk) return;
 
-    const { id } = req.params;
-    const ticket = await MaintenanceTicket.findById(id)
+    const ticket = await MaintenanceTicket.findById(req.params.id)
       .populate('assignedWorker')
       .populate('activity');
 
@@ -414,17 +337,18 @@ export const adminApproveMaterialFee = async (req, res, next) => {
 
     const materialCost = Number(ticket.materialSubtotal || 0);
 
-    // Deduct material fee from tenant's caution escrow (not artisan wallet)
     if (ticket.activity && materialCost > 0 && ticket.materialFeeStatus !== 'MATERIAL_FEE_PAID') {
-      const actDoc = await Activity.findById(ticket.activity._id);
-      if (!actDoc || (actDoc.cautionFee || 0) < materialCost) {
+      const debited = await Activity.findOneAndUpdate(
+        { _id: ticket.activity._id, cautionFee: { $gte: materialCost } },
+        { $inc: { cautionFee: -materialCost } },
+        { new: true }
+      );
+      if (!debited) {
         return res.status(400).json({
           success: false,
-          message: `Insufficient tenant caution fee. Available: ₦${(actDoc?.cautionFee || 0).toLocaleString()}, Required: ₦${materialCost.toLocaleString()}.`,
+          message: `Insufficient tenant caution fee. Required: ₦${materialCost.toLocaleString()}.`,
         });
       }
-      actDoc.cautionFee = Math.max(0, (actDoc.cautionFee || 0) - materialCost);
-      await actDoc.save();
     }
 
     ticket.materialFeeStatus = 'MATERIAL_FEE_PAID';
@@ -455,21 +379,12 @@ export const adminApproveMaterialFee = async (req, res, next) => {
   }
 };
 
-/**
- * PATCH /maintenance/admin/tickets/:id/complete-signoff
- * Admin confirms satisfaction with tenant by phone and marks job complete:
- * 1. Verifies staff 4-digit Transaction PIN
- * 2. Deducts remaining workmanship (or total if materials were not yet deducted) from tenant's Activity.cautionFee
- * 3. Automatically credits netWorkmanship (gross - 5% platform fee) into specialist's PartnerFinanceWallet
- * 4. Logs OutwardTransaction audit record in Finance Console
- */
 export const adminCompleteAndAutoPayWorkmanship = async (req, res, next) => {
   try {
     const pinOk = await verifyStaffPin(req, res);
     if (!pinOk) return;
 
-    const { id } = req.params;
-    const ticket = await MaintenanceTicket.findById(id)
+    const ticket = await MaintenanceTicket.findById(req.params.id)
       .populate('assignedWorker')
       .populate('activity');
 
@@ -484,22 +399,29 @@ export const adminCompleteAndAutoPayWorkmanship = async (req, res, next) => {
     const netLabor = Number(ticket.netWorkmanship || 0);
     const platformCut = Number(ticket.platformFee || 0);
 
-    // Only deduct workmanship if materials were already deducted during Stage 2
     const amountToDeductNow =
       ticket.materialFeeStatus === 'MATERIAL_FEE_PAID' ? laborGross : totalBill;
 
     if (ticket.activity && amountToDeductNow > 0) {
-      const actDoc = await Activity.findById(ticket.activity._id);
-      if (actDoc) {
-        actDoc.cautionFee = Math.max(0, (actDoc.cautionFee || 0) - amountToDeductNow);
-        await actDoc.save();
+      const debited = await Activity.findOneAndUpdate(
+        { _id: ticket.activity._id, cautionFee: { $gte: amountToDeductNow } },
+        { $inc: { cautionFee: -amountToDeductNow } },
+        { new: true }
+      );
+      if (!debited) {
+        return res.status(400).json({
+          success: false,
+          message: `Insufficient tenant caution fee for this deduction (₦${amountToDeductNow.toLocaleString()}).`,
+        });
       }
     }
 
     if (ticket.assignedWorker && netLabor > 0) {
       const wallet = await getOrCreateWorkforceWallet(ticket.assignedWorker);
-      wallet.availableBalance = (wallet.availableBalance || 0) + netLabor;
-      await wallet.save();
+      await PartnerFinanceWallet.updateOne(
+        { _id: wallet._id },
+        { $inc: { availableBalance: netLabor } }
+      );
     }
 
     await OutwardTransaction.create({
@@ -545,11 +467,6 @@ export const adminCompleteAndAutoPayWorkmanship = async (req, res, next) => {
 // ============================================================================
 // C. FIELD SERVICE WORKER PORTAL ENDPOINTS
 // ============================================================================
-
-/**
- * GET /maintenance/worker/overview
- * Returns specialist profile, wallet summary, assigned directives, and payout history.
- */
 export const getWorkerPortalOverview = async (req, res, next) => {
   try {
     const workerId = req.user._id;
@@ -576,22 +493,16 @@ export const getWorkerPortalOverview = async (req, res, next) => {
     const completedJobs = jobs.filter((j) => j.status === 'COMPLETED_AND_PAID');
     const activeJobs = jobs.filter((j) => j.status !== 'COMPLETED_AND_PAID');
 
-    const pendingWorkmanship = activeJobs.reduce(
-      (sum, j) => sum + (j.netWorkmanship || 0),
-      0
-    );
-    const totalEarned = completedJobs.reduce(
-      (sum, j) => sum + (j.netWorkmanship || 0),
-      0
-    );
-
     return res.status(200).json({
       success: true,
       worker: workerObj,
       wallet: {
         availableBalance: wallet.availableBalance || 0,
-        pendingWorkmanship,
-        totalEarned: Math.max(totalEarned, wallet.totalPaidOut || 0),
+        pendingWorkmanship: activeJobs.reduce((sum, j) => sum + (j.netWorkmanship || 0), 0),
+        totalEarned: Math.max(
+          completedJobs.reduce((sum, j) => sum + (j.netWorkmanship || 0), 0),
+          wallet.totalPaidOut || 0
+        ),
         completedJobsCount: completedJobs.length,
         bankName: wallet.bankName,
         accountNumber: wallet.accountNumber,
@@ -604,20 +515,13 @@ export const getWorkerPortalOverview = async (req, res, next) => {
     next(error);
   }
 };
-/**
- * PATCH /maintenance/worker/jobs/:id/decision
- * Specialist accepts or rejects a dispatched work directive.
- */
+
 export const workerJobDecision = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    const { decision } = req.body; // 'accept' | 'reject'
-    const workerId = req.user._id;
-
-    const ticket = await MaintenanceTicket.findOne({ _id: id, assignedWorker: workerId });
+    const ticket = await MaintenanceTicket.findOne({ _id: req.params.id, assignedWorker: req.user._id });
     if (!ticket) return res.status(404).json({ success: false, message: 'Directive not found.' });
 
-    if (decision === 'reject') {
+    if (req.body?.decision === 'reject') {
       ticket.assignedWorker = null;
       ticket.status = 'ACCEPTED_AWAITING_DISPATCH';
       ticket.adminNote = `${ticket.adminNote} [Specialist declined — please reassign]`.trim();
@@ -632,56 +536,37 @@ export const workerJobDecision = async (req, res, next) => {
   }
 };
 
-/**
- * POST /maintenance/worker/jobs/:id/inspection-photos
- * Specialist optionally uploads on-site inspection photos to Cloudinary.
- */
 export const workerUploadInspectionPhotos = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    const ticket = await MaintenanceTicket.findOne({ _id: id, assignedWorker: req.user._id });
+    const ticket = await MaintenanceTicket.findOne({ _id: req.params.id, assignedWorker: req.user._id });
     if (!ticket) return res.status(404).json({ success: false, message: 'Directive not found.' });
 
-    const urls = await uploadMultipleBuffers(
-      req.files || [],
-      'asamaria/maintenance/worker-inspection'
-    );
-
+    const urls = await uploadMultipleBuffers(req.files || [], 'asamaria/maintenance/worker-inspection');
     ticket.agentInspectionPhotos.push(...urls);
     await ticket.save();
-
     return res.status(200).json({ success: true, ticket });
   } catch (error) {
     next(error);
   }
 };
 
-/**
- * POST /maintenance/worker/jobs/:id/quotation
- * Stage 1 -> Stage 2: Specialist submits itemized materials + workmanship quotation.
- */
 export const workerSubmitQuotation = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    const { materialItems = [], serviceCharge, inspectionNotes } = req.body;
+    const { materialItems = [], serviceCharge, inspectionNotes } = req.body || {};
 
-    const ticket = await MaintenanceTicket.findOne({ _id: id, assignedWorker: req.user._id });
+    const ticket = await MaintenanceTicket.findOne({ _id: req.params.id, assignedWorker: req.user._id });
     if (!ticket) return res.status(404).json({ success: false, message: 'Directive not found.' });
 
     const cleanItems = materialItems
       .filter((i) => i.name && Number(i.qty) > 0)
-      .map((i) => ({
-        name: i.name.trim(),
-        qty: Number(i.qty),
-        price: Number(i.price) || 0,
-      }));
+      .map((i) => ({ name: i.name.trim(), qty: Number(i.qty), price: Number(i.price) || 0 }));
 
     const materialSubtotal = cleanItems.reduce((sum, i) => sum + i.qty * i.price, 0);
     const grossWorkmanship = Number(serviceCharge) || 0;
     const platformFee = Math.round(grossWorkmanship * 0.05 * 100) / 100;
     const netWorkmanship = Math.round((grossWorkmanship - platformFee) * 100) / 100;
 
-    const finReqId = `FWF-MAT-${Math.floor(1000 + Math.random() * 9000)}`;
+    const finReqId = `FWF-MAT-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     const wallet = await getOrCreateWorkforceWallet(req.user);
 
     await FinancePayoutRequest.create({
@@ -728,22 +613,14 @@ export const workerSubmitQuotation = async (req, res, next) => {
   }
 };
 
-/**
- * POST /maintenance/worker/jobs/:id/receipts
- * Stage 3 -> Stage 4: Specialist uploads store receipts & purchased material photos to Cloudinary.
- */
 export const workerUploadPurchaseReceipts = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    const ticket = await MaintenanceTicket.findOne({ _id: id, assignedWorker: req.user._id });
+    const ticket = await MaintenanceTicket.findOne({ _id: req.params.id, assignedWorker: req.user._id });
     if (!ticket) return res.status(404).json({ success: false, message: 'Directive not found.' });
 
-    const receiptFiles = req.files?.receiptPhotos || [];
-    const itemFiles = req.files?.purchasedItemsPhotos || [];
-
     const [receiptUrls, itemUrls] = await Promise.all([
-      uploadMultipleBuffers(receiptFiles, 'asamaria/maintenance/receipts'),
-      uploadMultipleBuffers(itemFiles, 'asamaria/maintenance/purchased-items'),
+      uploadMultipleBuffers(req.files?.receiptPhotos || [], 'asamaria/maintenance/receipts'),
+      uploadMultipleBuffers(req.files?.purchasedItemsPhotos || [], 'asamaria/maintenance/purchased-items'),
     ]);
 
     if (receiptUrls.length) ticket.receiptPhotos.push(...receiptUrls);
@@ -752,39 +629,26 @@ export const workerUploadPurchaseReceipts = async (req, res, next) => {
 
     ticket.status = 'EXECUTING_WORK';
     await ticket.save();
-
-    return res.status(200).json({
-      success: true,
-      message: 'Purchase receipts & material photos saved.',
-      ticket,
-    });
+    return res.status(200).json({ success: true, message: 'Purchase receipts & material photos saved.', ticket });
   } catch (error) {
     next(error);
   }
 };
 
-/**
- * POST /maintenance/worker/jobs/:id/completion-proof
- * Stage 4 -> Stage 5: Specialist uploads Before & After photos to Cloudinary for Admin verification call.
- */
 export const workerSubmitCompletionProof = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    const ticket = await MaintenanceTicket.findOne({ _id: id, assignedWorker: req.user._id });
+    const ticket = await MaintenanceTicket.findOne({ _id: req.params.id, assignedWorker: req.user._id });
     if (!ticket) return res.status(404).json({ success: false, message: 'Directive not found.' });
 
-    const beforeFile = req.files?.beforePhoto?.[0];
-    const afterFile = req.files?.afterPhoto?.[0];
-
-    if (beforeFile) {
+    if (req.files?.beforePhoto?.[0]) {
       ticket.beforePhoto = await uploadBufferToCloudinary(
-        beforeFile.buffer,
+        req.files.beforePhoto[0].buffer,
         'asamaria/maintenance/before-after'
       );
     }
-    if (afterFile) {
+    if (req.files?.afterPhoto?.[0]) {
       ticket.afterPhoto = await uploadBufferToCloudinary(
-        afterFile.buffer,
+        req.files.afterPhoto[0].buffer,
         'asamaria/maintenance/before-after'
       );
     }
@@ -804,46 +668,19 @@ export const workerSubmitCompletionProof = async (req, res, next) => {
   }
 };
 
-/**
- * POST /maintenance/worker/wallet/withdraw
- * Specialist requests a withdrawal from PartnerFinanceWallet -> creates FinancePayoutRequest.
- * Balance is deducted ONCE by Finance when marking the request PAID (avoids double-deduction).
- * Protected by the artisan's 4-digit transactionPin.
- */
 export const workerRequestWithdrawal = async (req, res, next) => {
   try {
-    const amount = Number(req.body.amount);
-    const { bankName, accountNumber, accountName, pin } = req.body;
+    const amount = Number(req.body?.amount);
+    const { bankName, accountNumber, accountName, pin } = req.body || {};
 
-    if (!amount || amount <= 0) {
+    if (!Number.isFinite(amount) || amount <= 0) {
       return res.status(400).json({ success: false, message: 'Enter a valid withdrawal amount.' });
     }
 
-    const worker = await Workforce.findById(req.user._id).select('+transactionPin');
-    if (!worker) {
-      return res.status(404).json({ success: false, message: 'Specialist not found.' });
-    }
-
-    if (!worker.transactionPin) {
-      return res.status(400).json({
-        success: false,
-        message: 'Please set your transaction PIN first in your Profile → Security & Access tab.',
-      });
-    }
-
-    if (!pin) {
-      return res.status(400).json({
-        success: false,
-        message: 'Transaction PIN is required to authorize withdrawal.',
-      });
-    }
-
-    const isMatch = await bcrypt.compare(String(pin), worker.transactionPin);
-    if (!isMatch) {
-      return res.status(401).json({
-        success: false,
-        message: 'Incorrect transaction PIN.',
-      });
+    try {
+      await verifyTransactionPin(Workforce, req.user._id, pin);
+    } catch (error) {
+      return pinErrorResponse(res, error);
     }
 
     const wallet = await getOrCreateWorkforceWallet(req.user);
@@ -860,7 +697,7 @@ export const workerRequestWithdrawal = async (req, res, next) => {
     await wallet.save();
 
     const payout = await FinancePayoutRequest.create({
-      requestId: `FWF-WD-${Math.floor(1000 + Math.random() * 9000)}`,
+      requestId: `FWF-WD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
       streamId: 'fieldwork-force',
       streamTitle: 'Fieldwork Force Fee',
       beneficiaryModel: 'Workforce',
@@ -890,16 +727,13 @@ export const workerRequestWithdrawal = async (req, res, next) => {
     next(error);
   }
 };
-/**
- * PATCH /maintenance/worker/profile
- * Updates specialist company details, multi-trade credentials, and uploads certificates/ID to Cloudinary.
- */
+
 export const workerUpdateProfile = async (req, res, next) => {
   try {
     const worker = await Workforce.findById(req.user._id);
     if (!worker) return res.status(404).json({ success: false, message: 'Worker not found.' });
 
-    const { companyName, phone, email, trades, bankName, accountNumber, accountName } = req.body;
+    const { companyName, phone, email, trades, bankName, accountNumber, accountName } = req.body || {};
     if (companyName !== undefined) worker.companyName = companyName;
     if (phone) worker.phone = phone;
     if (email) worker.email = email.toLowerCase().trim();
@@ -916,10 +750,7 @@ export const workerUpdateProfile = async (req, res, next) => {
 
       let certIdx = 0;
       worker.trades = parsedTrades.map((t) => {
-        const nextTrade = {
-          ...t,
-          tradeKey: normalizeTradeKey(t.tradeKey || t.tradeName),
-        };
+        const nextTrade = { ...t, tradeKey: normalizeTradeKey(t.tradeKey || t.tradeName) };
         if (t.hasNewCertFile && uploadedCertUrls[certIdx]) {
           nextTrade.workmanshipCertUrl = uploadedCertUrls[certIdx];
           nextTrade.workmanshipCertName = certFiles[certIdx]?.originalname || 'Certificate';
@@ -931,10 +762,7 @@ export const workerUpdateProfile = async (req, res, next) => {
 
     if (req.files?.governmentId?.[0]) {
       const file = req.files.governmentId[0];
-      worker.governmentIdUrl = await uploadBufferToCloudinary(
-        file.buffer,
-        'asamaria/workforce/kyc'
-      );
+      worker.governmentIdUrl = await uploadBufferToCloudinary(file.buffer, 'asamaria/workforce/kyc');
       worker.governmentIdName = file.originalname;
     }
 
@@ -948,23 +776,15 @@ export const workerUpdateProfile = async (req, res, next) => {
       await wallet.save();
     }
 
-    return res.status(200).json({
-      success: true,
-      message: 'Multi-trade credentials saved.',
-      worker,
-    });
+    return res.status(200).json({ success: true, message: 'Multi-trade credentials saved.', worker });
   } catch (error) {
     next(error);
   }
 };
 
-/**
- * PATCH /maintenance/worker/duty-status
- * Updates specialist's live duty status: 'Available' | 'On Site' | 'Off Duty'
- */
 export const workerUpdateDutyStatus = async (req, res, next) => {
   try {
-    const { dutyStatus } = req.body;
+    const { dutyStatus } = req.body || {};
     if (!['Available', 'On Site', 'Off Duty'].includes(dutyStatus)) {
       return res.status(400).json({ success: false, message: 'Invalid duty status.' });
     }
@@ -976,7 +796,6 @@ export const workerUpdateDutyStatus = async (req, res, next) => {
     ).select('-password');
 
     if (!worker) return res.status(404).json({ success: false, message: 'Specialist not found.' });
-
     return res.status(200).json({ success: true, dutyStatus: worker.dutyStatus, worker });
   } catch (error) {
     next(error);
@@ -984,9 +803,8 @@ export const workerUpdateDutyStatus = async (req, res, next) => {
 };
 
 // ============================================================================
-// D. CONTACT INQUIRIES ENDPOINTS (AsaMariaContactInquiryConsole.jsx)
+// D. CONTACT INQUIRIES ENDPOINTS
 // ============================================================================
-
 export const getContactInquiries = async (req, res, next) => {
   try {
     const inquiries = await ContactInquiry.find({}).sort({ createdAt: -1 });
@@ -998,12 +816,12 @@ export const getContactInquiries = async (req, res, next) => {
 
 export const createContactInquiry = async (req, res, next) => {
   try {
-    const { name, email, phone, propertyType, budget, location, message } = req.body;
+    const { name, email, phone, propertyType, budget, location, message } = req.body || {};
     if (!name?.trim() || !email?.trim() || !message?.trim()) {
       return res.status(400).json({ success: false, message: 'Name, email, and message are required.' });
     }
     const inquiry = await ContactInquiry.create({
-      inquiryId: `CNT-2026-${Math.floor(100 + Math.random() * 900)}`,
+      inquiryId: `CNT-2026-${crypto.randomUUID().slice(0, 4).toUpperCase()}`,
       name: name.trim(),
       email: email.trim().toLowerCase(),
       phone: phone?.trim() || '',
@@ -1020,13 +838,12 @@ export const createContactInquiry = async (req, res, next) => {
 
 export const replyToContactInquiry = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    const { replyMessage } = req.body;
+    const { replyMessage } = req.body || {};
     if (!replyMessage?.trim()) {
       return res.status(400).json({ success: false, message: 'Reply message is required.' });
     }
 
-    const inquiry = await ContactInquiry.findById(id);
+    const inquiry = await ContactInquiry.findById(req.params.id);
     if (!inquiry) return res.status(404).json({ success: false, message: 'Inquiry not found.' });
 
     inquiry.replyHistory.push({

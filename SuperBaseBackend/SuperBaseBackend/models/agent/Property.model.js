@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import mongoose from "mongoose";
 
 // Subdocument Schema for Inspections / Leads
@@ -5,11 +6,11 @@ const inspectionSubSchema = new mongoose.Schema(
   {
     inspectionId: {
       type: String,
-      default: () => `INSP-${Math.floor(1000 + Math.random() * 9000)}`,
+      default: () => `INSP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
     },
     client: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: "User", // or "Client"
+      ref: "User",
       required: true,
     },
     inquiryType: {
@@ -70,11 +71,11 @@ const propertySchema = new mongoose.Schema(
     price: { type: Number, required: true, min: [0, "Price cannot be negative"] },
     description: { type: String, default: "" },
 
-    agencyFeePercentage: { 
-      type: Number, 
-      default: 9, 
+    agencyFeePercentage: {
+      type: Number,
+      default: 9,
       min: [0, "Percentage cannot be negative"],
-      max: [9, "Agreed percentage cannot exceed the maximum 9% threshold"] 
+      max: [9, "Agreed percentage cannot exceed the maximum 9% threshold"],
     },
 
     isListed: { type: Boolean, default: true },
@@ -108,6 +109,13 @@ const propertySchema = new mongoose.Schema(
   { timestamps: true, toJSON: { virtuals: true }, toObject: { virtuals: true } }
 );
 
+// Phase 2 Indexes
+propertySchema.index({ isListed: 1, status: 1, createdAt: -1 });
+propertySchema.index({ agent: 1, status: 1, createdAt: -1 });
+propertySchema.index({ category: 1, listingType: 1, state: 1, city: 1, price: 1 });
+propertySchema.index({ "inspections.inspectionId": 1 });
+propertySchema.index({ "inspections.client": 1 });
+
 propertySchema.virtual("commissionRate").get(function () {
   return this.agencyFeePercentage;
 });
@@ -116,9 +124,9 @@ propertySchema.virtual("feeBreakdown").get(function () {
   const propertyPrice = this.price || 0;
   const rawRate = this.agencyFeePercentage ?? 9;
   const agreedRate = Math.min(Math.max(rawRate, 0), 9);
-  
+
   const totalAgencyFee = Math.round(((propertyPrice * agreedRate) / 100) * 100) / 100;
-  const platformCharge = Math.round((totalAgencyFee * 0.05) * 100) / 100;
+  const platformCharge = Math.round(totalAgencyFee * 0.05 * 100) / 100;
   const agentNetEarnings = Math.round((totalAgencyFee - platformCharge) * 100) / 100;
 
   return {

@@ -1,16 +1,15 @@
 import nodemailer from 'nodemailer';
 
 const transporter = nodemailer.createTransport({
-  host: '192.178.223.109', // direct IPv4 from your Test-NetConnection
+  host: 'smtp.gmail.com',
   port: 465,
   secure: true,
+  pool: true,
+  maxConnections: 5,
+  maxMessages: 100,
   auth: {
     user: process.env.SMTP_USER,
     pass: process.env.SMTP_PASS,
-  },
-  tls: {
-    servername: 'smtp.gmail.com', // required for Gmail's SSL certificate
-    rejectUnauthorized: false,
   },
   connectionTimeout: 15000,
   greetingTimeout: 15000,

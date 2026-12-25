@@ -17,7 +17,15 @@ const superBaseWorkerSchema = new mongoose.Schema(
       type: String,
       enum: ['ACTIVE', 'SUSPENDED'],
       default: 'ACTIVE',
+      index: true,
     },
+
+    // Account Security & Session Control
+    tokenVersion: { type: Number, default: 0 },
+    loginAttempts: { type: Number, default: 0 },
+    lockUntil: { type: Date, default: null },
+    pinAttempts: { type: Number, default: 0 },
+    pinLockedUntil: { type: Date, default: null },
   },
   { timestamps: true }
 );

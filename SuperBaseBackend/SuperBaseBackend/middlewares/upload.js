@@ -1,5 +1,5 @@
-const multer = require('multer');
-const path = require('path');
+import multer from 'multer';
+import path from 'path';
 
 const ALLOWED_EXTENSIONS = new Set([
   '.jpg',
@@ -18,7 +18,10 @@ const fileFilter = (req, file, cb) => {
   if (ALLOWED_EXTENSIONS.has(ext)) {
     return cb(null, true);
   }
-  return cb(new Error('Unsupported file type. Only images, PDF, and Word documents are allowed.'), false);
+  return cb(
+    new Error('Unsupported file type. Only images, PDF, and Word documents are allowed.'),
+    false
+  );
 };
 
 const upload = multer({
@@ -27,4 +30,4 @@ const upload = multer({
   limits: { fileSize: 10 * 1024 * 1024 },
 });
 
-module.exports = upload;
+export default upload;

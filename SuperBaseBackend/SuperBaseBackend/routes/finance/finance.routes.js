@@ -1,5 +1,6 @@
 import express from 'express';
-import { protect, authorize } from '../../middlewares/auth.middleware.js';
+import { protect, authorize, requirePortal } from '../../middlewares/auth.middleware.js';
+import { audit } from '../../utils/audit.js';
 import {
   getFinancialDashboardOverview,
   getAgentFeeLedger,
@@ -19,10 +20,11 @@ import {
 
 const router = express.Router();
 
-// Protect all Finance Console endpoints
-router.use(protect);
+// Strictly allow SUPER_ADMIN, FINANCE, or STAFF explicitly assigned to financial_portal
 router.use(
-  authorize('FINANCE', 'ADMIN', 'SUPER_ADMIN', 'SUB_ADMIN', 'AGENCY_ADMIN', 'STAFF', 'WORKFORCE')
+  protect,
+  authorize('SUPER_ADMIN', 'FINANCE', 'STAFF'),
+  requirePortal('financial_portal')
 );
 
 // Dashboard Overview
@@ -36,17 +38,37 @@ router.get('/construction-fee', getConstructionFeeLedger);
 router.get('/caution-refund', getCautionRefundLedger);
 
 // Unified Payout Creation & Stage Transitions (INITIATED -> IN_PROGRESS -> PAID)
-router.post('/payouts', createPayoutRequest);
-router.patch('/payouts/:requestId/stage', updatePayoutRequestStage);
+router.post(
+  '/payouts',
+  audit('PAYOUT_CREATE', (req) => ({ metadata: { streamId: req.body?.streamId, amount: req.body?.requestedAmount } })),
+  createPayoutRequest
+);
+router.patch(
+  '/payouts/:requestId/stage',
+  audit('PAYOUT_STAGE_CHANGE', (req) => ({ targetId: req.params.requestId, metadata: { stage: req.body?.stage } })),
+  updatePayoutRequestStage
+);
 
 // Active Site Construction Payouts (87.5% Site / 12.5% Platform Split)
 router.get('/active-construction', getActiveConstructionProjects);
-router.post('/active-construction/:projectId/deposit', recordConstructionClientDeposit);
-router.post('/active-construction/:projectId/wire', executeConstructionSiteWire);
+router.post(
+  '/active-construction/:projectId/deposit',
+  audit('CONSTRUCTION_DEPOSIT_RECORD', (req) => ({ targetId: req.params.projectId })),
+  recordConstructionClientDeposit
+);
+router.post(
+  '/active-construction/:projectId/wire',
+  audit('CONSTRUCTION_SITE_WIRE', (req) => ({ targetId: req.params.projectId })),
+  executeConstructionSiteWire
+);
 
 // Property Caution Fee Deductions (+2.5% Tenant / -2.5% Provider)
 router.get('/property-rentals', getPropertyCautionLedgers);
-router.post('/property-rentals/deduct', executePropertyCautionDeduction);
+router.post(
+  '/property-rentals/deduct',
+  audit('CAUTION_DEDUCTION', (req) => ({ targetId: req.body?.propertyId })),
+  executePropertyCautionDeduction
+);
 
 // Outward Payout Audit History
 router.get('/transactions', getOutwardTransactionHistory);

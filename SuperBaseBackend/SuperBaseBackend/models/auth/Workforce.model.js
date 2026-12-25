@@ -56,10 +56,20 @@ const workforceSchema = new mongoose.Schema(
       type: String,
       enum: ['active', 'Active', 'ACTIVE', 'suspended', 'Suspended', 'SUSPENDED', 'Pending', 'PENDING', 'Frozen', 'FROZEN'],
       default: 'Active',
+      index: true,
     },
+
+    // Account Security & Session Control
+    tokenVersion: { type: Number, default: 0 },
+    loginAttempts: { type: Number, default: 0 },
+    lockUntil: { type: Date, default: null },
+    pinAttempts: { type: Number, default: 0 },
+    pinLockedUntil: { type: Date, default: null },
   },
   { timestamps: true }
 );
+
+workforceSchema.index({ tradeKey: 1, dutyStatus: 1, status: 1 });
 
 export const Workforce = mongoose.model('Workforce', workforceSchema);
 export default Workforce;

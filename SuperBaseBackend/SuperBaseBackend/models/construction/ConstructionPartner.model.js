@@ -22,7 +22,13 @@ const constructionPartnerSchema = new mongoose.Schema(
       type: String,
       enum: ['PENDING_VERIFICATION', 'ACTIVE', 'SUSPENDED'],
       default: 'ACTIVE',
+      index: true,
     },
+
+    // Account Security & Session Control
+    tokenVersion: { type: Number, default: 0 },
+    loginAttempts: { type: Number, default: 0 },
+    lockUntil: { type: Date, default: null },
   },
   { timestamps: true }
 );

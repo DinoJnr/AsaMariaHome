@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 
-// 1. Unified Withdrawal & Disbursement Queue across all 5 streams
+// 1. Unified Withdrawal & Disbursement Queue across all 6 streams
 const financePayoutRequestSchema = new mongoose.Schema(
   {
     requestId: { type: String, required: true, unique: true, index: true },
@@ -12,6 +12,7 @@ const financePayoutRequestSchema = new mongoose.Schema(
         'fieldwork-force',
         'construction-fee',
         'caution-refund',
+        'user-wallet',
       ],
       required: true,
       index: true,
@@ -52,11 +53,15 @@ const financePayoutRequestSchema = new mongoose.Schema(
       index: true,
     },
     notes: { type: String, default: '' },
+    createdBy: { type: String, default: '' },
     processedBy: { type: String, default: '' },
     paidAt: { type: Date, default: null },
   },
   { timestamps: true }
 );
+
+financePayoutRequestSchema.index({ streamId: 1, stage: 1, createdAt: -1 });
+financePayoutRequestSchema.index({ beneficiaryId: 1, createdAt: -1 });
 
 // 2. Partner Ledger Wallet (for LegalCounsel, Workforce & ConstructionPartner cumulative tracking)
 const partnerFinanceWalletSchema = new mongoose.Schema(
@@ -67,8 +72,8 @@ const partnerFinanceWalletSchema = new mongoose.Schema(
       required: true,
     },
     partnerId: { type: mongoose.Schema.Types.ObjectId, required: true, unique: true, index: true },
-    availableBalance: { type: Number, default: 0 },
-    totalPaidOut: { type: Number, default: 0 },
+    availableBalance: { type: Number, default: 0, min: 0 },
+    totalPaidOut: { type: Number, default: 0, min: 0 },
     bankName: { type: String, default: '' },
     accountNumber: { type: String, default: '' },
     accountName: { type: String, default: '' },
@@ -107,6 +112,9 @@ const outwardTransactionSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+outwardTransactionSchema.index({ createdAt: -1 });
+outwardTransactionSchema.index({ propertyObjectId: 1, createdAt: -1 });
 
 export const FinancePayoutRequest = mongoose.model('FinancePayoutRequest', financePayoutRequestSchema);
 export const PartnerFinanceWallet = mongoose.model('PartnerFinanceWallet', partnerFinanceWalletSchema);

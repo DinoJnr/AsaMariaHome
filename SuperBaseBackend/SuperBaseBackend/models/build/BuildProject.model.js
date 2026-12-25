@@ -115,15 +115,22 @@ const buildProjectSchema = new mongoose.Schema(
     },
 
     // Escrow & Construction Progress
-    fundedAmount: { type: Number, default: 0 },
-    settledPartnerAmount: { type: Number, default: 0 }, // partner's 10% only
-    sitePaidAmount: { type: Number, default: 0 }, // construction money wired to site
-    completionPercentage: { type: Number, default: 0 },
+    fundedAmount: { type: Number, default: 0, min: 0 },
+    settledPartnerAmount: { type: Number, default: 0, min: 0 },
+    sitePaidAmount: { type: Number, default: 0, min: 0 },
+    completionPercentage: { type: Number, default: 0, min: 0, max: 100 },
     currentPhase: { type: String, default: 'Awaiting Partner Assignment' },
     transactions: [escrowTransactionSchema],
     siteUpdates: [siteUpdateSchema],
   },
   { timestamps: true }
 );
+
+// Phase 2 Indexes
+buildProjectSchema.index({ client: 1, createdAt: -1 });
+buildProjectSchema.index({ status: 1, createdAt: -1 });
+buildProjectSchema.index({ quotingPartner: 1, status: 1, createdAt: -1 });
+buildProjectSchema.index({ assignedPartner: 1, status: 1, createdAt: -1 });
+buildProjectSchema.index({ 'transactions.receiptRef': 1 }, { unique: true, sparse: true });
 
 export default mongoose.model('BuildProject', buildProjectSchema);

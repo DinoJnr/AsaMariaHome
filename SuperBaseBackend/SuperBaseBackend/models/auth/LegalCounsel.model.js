@@ -17,7 +17,14 @@ const legalCounselSchema = new mongoose.Schema(
     role: { type: String, default: 'LEGAL' },
     avatar: { type: String, default: '' }, // Profile Picture URL
     isVerified: { type: Boolean, default: false },
-    status: { type: String, enum: ['Pending', 'Active', 'Suspended'], default: 'Pending' },
+    status: { type: String, enum: ['Pending', 'Active', 'Suspended'], default: 'Pending', index: true },
+
+    // Account Security & Session Control
+    tokenVersion: { type: Number, default: 0 },
+    loginAttempts: { type: Number, default: 0 },
+    lockUntil: { type: Date, default: null },
+    pinAttempts: { type: Number, default: 0 },
+    pinLockedUntil: { type: Date, default: null },
 
     // Transaction PIN & Multi-Account Settlement
     transactionPin: { type: String, select: false, default: null },
@@ -38,5 +45,7 @@ const legalCounselSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+legalCounselSchema.index({ status: 1, availability: 1 });
 
 export const LegalCounsel = mongoose.model('LegalCounsel', legalCounselSchema);

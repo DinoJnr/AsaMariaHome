@@ -1,8 +1,9 @@
-import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 import { LegalWithdrawal } from '../../models/legalmodel/LegalWithdrawal.model.js';
 import { Directive } from '../../models/legalmodel/Directive.model.js';
 import { LegalCounsel } from '../../models/auth/LegalCounsel.model.js';
 import { FinancePayoutRequest, PartnerFinanceWallet } from '../../models/finance/FinanceLedger.model.js';
+import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
 import { HttpError } from '../../utils/error.js';
 
 // GET /escrow/legal/payout-overview
@@ -93,7 +94,7 @@ export const getLegalPayoutOverview = async (req, res) => {
         ]
       : [];
 
-  res.json({
+  return res.json({
     success: true,
     data: {
       metrics: {
@@ -114,10 +115,10 @@ export const getLegalPayoutOverview = async (req, res) => {
 // POST /escrow/legal/withdraw
 export const requestLegalWithdrawal = async (req, res) => {
   const counselId = req.user._id;
-  const { amount, bankName, accountNumber, accountName, pin } = req.body;
+  const { amount, bankName, accountNumber, accountName, pin } = req.body || {};
 
   const numericAmount = Number(amount);
-  if (!numericAmount || numericAmount <= 0) {
+  if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
     throw new HttpError(400, 'Please enter a valid withdrawal amount.');
   }
 
@@ -125,22 +126,11 @@ export const requestLegalWithdrawal = async (req, res) => {
     throw new HttpError(400, 'Bank name, account number, and account name are required.');
   }
 
-  const counselDoc = await LegalCounsel.findById(counselId).select('+transactionPin');
-  if (!counselDoc) {
-    throw new HttpError(404, 'Legal counsel profile not found.');
-  }
-
-  if (!counselDoc.transactionPin) {
-    throw new HttpError(400, 'Please set your transaction PIN first in Account & Security Center.');
-  }
-
-  if (!pin) {
-    throw new HttpError(400, 'Transaction PIN is required to authorize withdrawal.');
-  }
-
-  const isMatch = await bcrypt.compare(String(pin), counselDoc.transactionPin);
-  if (!isMatch) {
-    throw new HttpError(401, 'Incorrect transaction PIN.');
+  let counselDoc;
+  try {
+    counselDoc = await verifyTransactionPin(LegalCounsel, counselId, pin);
+  } catch (error) {
+    return pinErrorResponse(res, error);
   }
 
   const directives = await Directive.find({ counsel: counselId, status: 'COMPLETED' }).lean();
@@ -163,7 +153,7 @@ export const requestLegalWithdrawal = async (req, res) => {
     throw new HttpError(400, `Insufficient available balance (₦${availableBalance.toLocaleString('en-NG')}).`);
   }
 
-  const requestId = `REQ-LEG-${Math.floor(1000 + Math.random() * 9000)}`;
+  const requestId = `REQ-LEG-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
   const withdrawal = await LegalWithdrawal.create({
     counsel: counselId,
@@ -208,7 +198,7 @@ export const requestLegalWithdrawal = async (req, res) => {
     notes: `Legal Partner Withdrawal (${accountName} - ${bankName} ${accountNumber})`,
   });
 
-  res.status(201).json({
+  return res.status(201).json({
     success: true,
     message: 'Withdrawal request submitted for finance authorization.',
     withdrawal,

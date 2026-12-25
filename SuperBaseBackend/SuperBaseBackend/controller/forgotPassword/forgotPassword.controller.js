@@ -1,6 +1,5 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
-import nodemailer from 'nodemailer';
 
 import User from '../../models/auth/User.model.js';
 import Agent from '../../models/auth/Agent.model.js';
@@ -8,9 +7,13 @@ import { LegalCounsel } from '../../models/auth/LegalCounsel.model.js';
 import { Workforce } from '../../models/auth/Workforce.model.js';
 import { ConstructionPartner } from '../../models/construction/ConstructionPartner.model.js';
 import PasswordResetOtp from '../../models/forgotPassword/PasswordResetOtp.model.js';
+import { sendMail } from '../../utils/mailer.js';
+import { writeAudit } from '../../utils/audit.js';
 
-const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const OTP_TTL_MS = 10 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
+const UNIFORM_REQUEST_MSG =
+  'If an account exists for that email in this portal, a 6-digit verification code has been sent.';
 
 const normalizeRole = (raw = '') => {
   const r = String(raw).trim().toUpperCase();
@@ -24,41 +27,22 @@ const normalizeRole = (raw = '') => {
 
 const getModelForRole = (role) => {
   switch (role) {
-    case 'USER':
-      return User;
-    case 'AGENT':
-      return Agent;
-    case 'LEGAL':
-      return LegalCounsel;
-    case 'SERVICE':
-      return Workforce;
-    case 'CONSTRUCTION':
-      return ConstructionPartner;
-    default:
-      return null;
+    case 'USER': return User;
+    case 'AGENT': return Agent;
+    case 'LEGAL': return LegalCounsel;
+    case 'SERVICE': return Workforce;
+    case 'CONSTRUCTION': return ConstructionPartner;
+    default: return null;
   }
 };
 
 const sha256 = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
 
-const createTransporter = () =>
-  nodemailer.createTransport({
-    host: process.env.SMTP_HOST || 'smtp.gmail.com',
-    port: Number(process.env.SMTP_PORT) || 465,
-    secure: Number(process.env.SMTP_PORT || 465) === 465,
-    auth: {
-      user: process.env.SMTP_USER || process.env.EMAIL_USER,
-      pass: process.env.SMTP_PASS || process.env.EMAIL_PASS,
-    },
-  });
-
-const sendOtpEmail = async ({ to, otp, role }) => {
-  const transporter = createTransporter();
-  const from = process.env.SMTP_FROM || process.env.SMTP_USER || process.env.EMAIL_USER;
-  await transporter.sendMail({
-    from: `"AsaMaria Security" <${from}>`,
+const sendOtpEmail = ({ to, otp, role }) =>
+  sendMail({
     to,
     subject: `${otp} is your AsaMaria password reset code`,
+    text: `Your AsaMaria (${role}) password reset code is ${otp}. It expires in 10 minutes.`,
     html: `
       <div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;background:#0f172a;color:#f8fafc;padding:28px;border-radius:16px;">
         <h2 style="margin:0 0 8px;color:#ffffff;">Password Reset Code</h2>
@@ -74,7 +58,6 @@ const sendOtpEmail = async ({ to, otp, role }) => {
       </div>
     `,
   });
-};
 
 // POST /forgot-password/request
 export const requestForgotPasswordOtp = async (req, res) => {
@@ -82,50 +65,34 @@ export const requestForgotPasswordOtp = async (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const role = normalizeRole(req.body?.role);
 
-    if (!email || !email.includes('@')) {
-      return res.status(400).json({ success: false, message: 'Enter a valid email address.' });
-    }
-    if (!role) {
-      return res.status(400).json({ success: false, message: 'Invalid account role specified.' });
+    if (!email || !email.includes('@') || !role) {
+      return res.status(400).json({ success: false, message: 'Valid email and role are required.' });
     }
 
     const Model = getModelForRole(role);
     const account = await Model.findOne({ email }).select('_id email');
+
+    // Always return the same 200 message so attackers cannot enumerate accounts
     if (!account) {
-      return res.status(404).json({
-        success: false,
-        message: 'No account found with that email for this portal.',
-      });
+      await writeAudit(req, { action: 'OTP_REQUEST', email, actorRole: role, status: 'FAILURE', metadata: { reason: 'NOT_FOUND' } });
+      return res.status(200).json({ success: true, message: UNIFORM_REQUEST_MSG });
     }
 
     const otp = String(crypto.randomInt(100000, 1000000));
     const expiresAt = new Date(Date.now() + OTP_TTL_MS);
 
-    // Invalidate any previous unused OTPs for this email + role
-    await PasswordResetOtp.updateMany(
-      { email, role, used: false },
-      { $set: { used: true } }
-    );
+    await PasswordResetOtp.updateMany({ email, role, used: false }, { $set: { used: true } });
+    await PasswordResetOtp.create({ email, role, otpHash: sha256(otp), expiresAt });
 
-    await PasswordResetOtp.create({
-      email,
-      role,
-      otpHash: sha256(otp),
-      expiresAt,
-    });
+    await writeAudit(req, { action: 'OTP_REQUEST', actorId: account._id, email, actorRole: role, status: 'SUCCESS' });
 
+    // Send via pooled transporter
     await sendOtpEmail({ to: email, otp, role });
 
-    return res.status(200).json({
-      success: true,
-      message: 'A 6-digit verification code has been sent to your email.',
-    });
+    return res.status(200).json({ success: true, message: UNIFORM_REQUEST_MSG });
   } catch (err) {
     console.error('requestForgotPasswordOtp error:', err);
-    return res.status(500).json({
-      success: false,
-      message: 'Could not send verification code. Please try again.',
-    });
+    return res.status(500).json({ success: false, message: 'Could not send verification code. Please try again.' });
   }
 };
 
@@ -140,37 +107,37 @@ export const verifyForgotPasswordOtp = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Email, role, and 6-digit OTP are required.' });
     }
 
-    const record = await PasswordResetOtp.findOne({
-      email,
-      role,
-      used: false,
-      expiresAt: { $gt: new Date() },
-    }).sort({ createdAt: -1 });
+    // Atomically increment attempts only while below MAX_ATTEMPTS
+    const record = await PasswordResetOtp.findOneAndUpdate(
+      {
+        email,
+        role,
+        used: false,
+        verified: false,
+        expiresAt: { $gt: new Date() },
+        attempts: { $lt: MAX_ATTEMPTS },
+      },
+      { $inc: { attempts: 1 } },
+      { sort: { createdAt: -1 }, new: true }
+    );
 
     if (!record) {
-      return res.status(400).json({ success: false, message: 'Invalid or expired verification code.' });
-    }
-
-    if (record.attempts >= MAX_ATTEMPTS) {
-      record.used = true;
-      await record.save();
-      return res.status(429).json({
-        success: false,
-        message: 'Too many failed attempts. Please request a new code.',
-      });
+      return res.status(400).json({ success: false, message: 'Invalid, expired, or locked verification code.' });
     }
 
     if (sha256(otp) !== record.otpHash) {
-      record.attempts += 1;
-      await record.save();
+      if (record.attempts >= MAX_ATTEMPTS) {
+        await PasswordResetOtp.updateOne({ _id: record._id }, { $set: { used: true } });
+        return res.status(429).json({ success: false, message: 'Too many failed attempts. Please request a new code.' });
+      }
       return res.status(400).json({ success: false, message: 'Incorrect verification code.' });
     }
 
     const resetToken = crypto.randomBytes(32).toString('hex');
-    record.verified = true;
-    record.resetTokenHash = sha256(resetToken);
-    record.expiresAt = new Date(Date.now() + OTP_TTL_MS);
-    await record.save();
+    await PasswordResetOtp.updateOne(
+      { _id: record._id },
+      { $set: { verified: true, resetTokenHash: sha256(resetToken), expiresAt: new Date(Date.now() + OTP_TTL_MS) } }
+    );
 
     return res.status(200).json({
       success: true,
@@ -198,28 +165,31 @@ export const resetPasswordWithOtp = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Password must be at least 8 characters.' });
     }
 
-    const record = await PasswordResetOtp.findOne({
-      email,
-      role,
-      verified: true,
-      used: false,
-      resetTokenHash: sha256(resetToken),
-      expiresAt: { $gt: new Date() },
-    });
+    // Atomically claim the reset record so it cannot be replayed in parallel
+    const record = await PasswordResetOtp.findOneAndUpdate(
+      {
+        email,
+        role,
+        verified: true,
+        used: false,
+        resetTokenHash: sha256(resetToken),
+        expiresAt: { $gt: new Date() },
+      },
+      { $set: { used: true } },
+      { new: true }
+    );
 
     if (!record) {
-      return res.status(400).json({
-        success: false,
-        message: 'Reset session expired or invalid. Please start again.',
-      });
+      return res.status(400).json({ success: false, message: 'Reset session expired or invalid. Please start again.' });
     }
 
     const Model = getModelForRole(role);
     const hashedPassword = await bcrypt.hash(newPassword, 10);
 
+    // Revoke all previously issued JWTs by incrementing tokenVersion
     const updated = await Model.findOneAndUpdate(
       { email },
-      { $set: { password: hashedPassword } },
+      { $set: { password: hashedPassword, loginAttempts: 0, lockUntil: null }, $inc: { tokenVersion: 1 } },
       { new: true }
     );
 
@@ -227,8 +197,7 @@ export const resetPasswordWithOtp = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Account not found.' });
     }
 
-    record.used = true;
-    await record.save();
+    await writeAudit(req, { action: 'PASSWORD_RESET', actorId: updated._id, email, actorRole: role, status: 'SUCCESS' });
 
     return res.status(200).json({
       success: true,

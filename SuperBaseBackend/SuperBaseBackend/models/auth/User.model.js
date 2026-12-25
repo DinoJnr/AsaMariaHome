@@ -85,8 +85,22 @@ const userSchema = new mongoose.Schema(
     transactionPin: { type: String, default: null },
     role: { type: String, enum: ['USER', 'AGENT', 'ADMIN'], default: 'USER' },
 
+    // Account Security & Session Control
+    status: {
+      type: String,
+      enum: ['ACTIVE', 'SUSPENDED', 'PENDING', 'BANNED'],
+      default: 'ACTIVE',
+      index: true,
+    },
+    tokenVersion: { type: Number, default: 0 },
+    loginAttempts: { type: Number, default: 0 },
+    lockUntil: { type: Date, default: null },
+    pinAttempts: { type: Number, default: 0 },
+    pinLockedUntil: { type: Date, default: null },
+
     // Wallet & Financial Escrow
-    walletBalance: { type: Number, default: 0 },
+    walletBalance: { type: Number, default: 0, min: 0 },
+    pendingWithdrawal: { type: Number, default: 0, min: 0 },
     cautionEscrows: [cautionEscrowSchema],
     transactions: [transactionSchema],
 
@@ -104,5 +118,7 @@ const userSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+userSchema.index({ role: 1, status: 1 });
 
 export default mongoose.model('User', userSchema);

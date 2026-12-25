@@ -1,10 +1,8 @@
-// models/user/Activity.model.js
-// Your model, unchanged except for the blocks marked ADDED.
 import mongoose from 'mongoose';
 
 const lawyerSchema = new mongoose.Schema(
   {
-    counsel: { type: mongoose.Schema.Types.ObjectId, ref: 'LegalCounsel', default: null }, // ADDED
+    counsel: { type: mongoose.Schema.Types.ObjectId, ref: 'LegalCounsel', default: null },
     name: { type: String, trim: true, default: '' },
     firm: { type: String, trim: true, default: '' },
     phone: { type: String, trim: true, default: '' },
@@ -15,7 +13,7 @@ const lawyerSchema = new mongoose.Schema(
 
 const activitySchema = new mongoose.Schema(
   {
-    activityId: { type: String, required: true, unique: true }, // e.g. ACT-LK3F9A-1B2C3D
+    activityId: { type: String, required: true, unique: true },
     user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     property: { type: mongoose.Schema.Types.ObjectId, ref: 'Property', required: true },
 
@@ -33,7 +31,6 @@ const activitySchema = new mongoose.Schema(
     agencyFee: { type: Number, default: 0 },
     cautionFee: { type: Number, default: 0 },
     totalPaid: { type: Number, required: true },
-    // Agency fee split: listing agent's share (credited to agent wallet) and AsaMaria's cut
     platformFee: { type: Number, default: 0 },
     agentEarning: { type: Number, default: 0 },
     agentCredited: { type: Boolean, default: false },
@@ -41,19 +38,18 @@ const activitySchema = new mongoose.Schema(
 
     status: { type: String, enum: ['In Escrow', 'Active', 'Completed', 'Cancelled'], default: 'In Escrow' },
 
-    // Agent + lawyer assignment (rentals: automatic request; purchases: user requests)
+    // Agent + lawyer assignment
     assignmentStatus: { type: String, enum: ['Not Requested', 'Pending', 'Assigned'], default: 'Not Requested' },
     assignedAgent: { type: mongoose.Schema.Types.ObjectId, ref: 'Agent', default: null },
     lawyer: { type: lawyerSchema, default: () => ({}) },
 
-    // Legal fee: set by AsaMaria when the lawyer is assigned, payable from the ledger
+    // Legal fee
     legalFee: { type: Number, default: 0, min: 0 },
     legalFeeStatus: { type: String, enum: ['Awaiting Lawyer', 'Unpaid', 'Paid'], default: 'Awaiting Lawyer' },
     legalFeePaidAt: { type: Date },
-    // AsaMaria's 5% cut of a percentage-based legal fee, written when the client pays (0 for flat fees)
     legalPlatformFee: { type: Number, default: 0 },
 
-    // ADDED: legal assignment / negotiation tracking
+    // Legal assignment / negotiation tracking
     legalFeePercent: { type: Number, default: null },
     directive: { type: mongoose.Schema.Types.ObjectId, ref: 'Directive', default: null },
     negotiation: {
@@ -72,5 +68,13 @@ const activitySchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+// Phase 2 Indexes
+activitySchema.index({ user: 1, status: 1, createdAt: -1 });
+activitySchema.index({ property: 1, status: 1 });
+activitySchema.index({ assignedAgent: 1, status: 1 });
+activitySchema.index({ 'lawyer.counsel': 1, status: 1 });
+activitySchema.index({ assignmentStatus: 1, legalFeeStatus: 1, createdAt: -1 });
+activitySchema.index({ paymentRef: 1 });
 
 export default mongoose.model('Activity', activitySchema);

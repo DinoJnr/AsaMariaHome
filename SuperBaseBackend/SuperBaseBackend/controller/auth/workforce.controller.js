@@ -1,6 +1,12 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { Workforce } from '../../models/auth/Workforce.model.js';
+import {
+  isAccountLocked,
+  recordFailedLogin,
+  clearLoginAttempts,
+  auditAuth,
+} from '../../utils/authSecurity.js';
 
 const normalizeTradeKey = (str = '') => {
   const s = str.toLowerCase();
@@ -12,57 +18,46 @@ const normalizeTradeKey = (str = '') => {
   return 'general';
 };
 
-// Register Field Workforce / Service Specialist
+// Register Field Workforce / Service Specialist (Pending until approved)
 export const registerWorkforce = async (req, res) => {
   try {
-    const { name, email, phone, password, serviceCategory, acceptTerms } = req.body;
+    const { name, email, phone, password, serviceCategory, acceptTerms } = req.body || {};
+    const normalizedEmail = String(email || '').toLowerCase().trim();
 
-    if (!name || !email || !phone || !password || !serviceCategory) {
+    if (!name || !normalizedEmail || !phone || !password || !serviceCategory) {
       return res.status(400).json({ message: 'All fields are required.' });
     }
-
     if (acceptTerms !== undefined && !acceptTerms) {
       return res.status(400).json({ message: 'You must accept the terms and conditions.' });
     }
 
-    const normalizedEmail = email.toLowerCase().trim();
     const existingWorker = await Workforce.findOne({ email: normalizedEmail });
     if (existingWorker) {
       return res.status(400).json({ message: 'A workforce account with this email already exists.' });
     }
 
     const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
+    const hashedPassword = await bcrypt.hash(String(password), salt);
     const tradeKey = normalizeTradeKey(serviceCategory);
 
     const newWorker = await Workforce.create({
-      name: name.trim(),
+      name: String(name).trim(),
       email: normalizedEmail,
-      phone: phone.trim(),
+      phone: String(phone).trim(),
       password: hashedPassword,
       serviceCategory,
       tradeKey,
-      trades: [
-        {
-          tradeName: serviceCategory,
-          tradeKey,
-          status: 'Pending Verification',
-        },
-      ],
+      trades: [{ tradeName: serviceCategory, tradeKey, status: 'Pending Verification' }],
       role: 'SERVICE',
       isVerified: false,
-      status: 'Active',
+      status: 'Pending',
+      tokenVersion: 0,
     });
 
-    const token = jwt.sign(
-      { id: newWorker._id, role: 'SERVICE' },
-      process.env.JWT_SECRET,
-      { expiresIn: '1h' }
-    );
+    await auditAuth(req, { action: 'WORKFORCE_REGISTER', account: newWorker, role: 'SERVICE', status: 'SUCCESS' });
 
     return res.status(201).json({
-      message: 'Workforce specialist registered successfully.',
-      token,
+      message: 'Registration received. Your specialist account is pending verification.',
       worker: {
         id: newWorker._id,
         name: newWorker.name,
@@ -76,40 +71,62 @@ export const registerWorkforce = async (req, res) => {
       },
     });
   } catch (error) {
-    return res.status(500).json({ message: 'Server error.', error: error.message });
+    console.error('registerWorkforce error:', error);
+    return res.status(500).json({ message: 'Server error.' });
   }
 };
 
 // Login Field Workforce / Service Specialist
 export const loginWorkforce = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const cleanEmail = String(req.body?.email || '').toLowerCase().trim();
+    const password = String(req.body?.password || '');
 
-    if (!email || !password) {
+    if (!cleanEmail || !password) {
       return res.status(400).json({ message: 'Email and password are required.' });
     }
 
-    const worker = await Workforce.findOne({ email: email.toLowerCase().trim() });
+    const worker = await Workforce.findOne({ email: cleanEmail });
     if (!worker) {
+      await auditAuth(req, { action: 'WORKFORCE_LOGIN', email: cleanEmail, role: 'SERVICE', status: 'FAILURE', reason: 'NOT_FOUND' });
       return res.status(400).json({ message: 'Invalid credentials.' });
+    }
+
+    if (isAccountLocked(worker)) {
+      await auditAuth(req, { action: 'WORKFORCE_LOGIN', account: worker, role: 'SERVICE', status: 'FAILURE', reason: 'LOCKED' });
+      return res.status(423).json({ message: 'Account temporarily locked after too many failed attempts. Try again later.' });
+    }
+
+    const status = (worker.status || '').toUpperCase();
+    if (status === 'SUSPENDED' || status === 'FROZEN' || status === 'PENDING') {
+      await auditAuth(req, { action: 'WORKFORCE_LOGIN', account: worker, role: 'SERVICE', status: 'FAILURE', reason: status });
+      return res.status(403).json({
+        message: status === 'PENDING'
+          ? 'Your specialist account is pending verification.'
+          : 'Your specialist account has been suspended. Contact AsaMaria Administration.',
+      });
     }
 
     const isMatch = await bcrypt.compare(password, worker.password);
     if (!isMatch) {
-      return res.status(400).json({ message: 'Invalid credentials.' });
-    }
-
-    if ((worker.status || '').toUpperCase() === 'SUSPENDED') {
-      return res.status(403).json({
-        message: 'Your specialist account has been suspended. Contact AsaMaria Administration.',
+      const { locked, remaining } = await recordFailedLogin(Workforce, worker);
+      await auditAuth(req, { action: 'WORKFORCE_LOGIN', account: worker, role: 'SERVICE', status: 'FAILURE', reason: locked ? 'LOCKOUT_TRIGGERED' : 'BAD_PASSWORD' });
+      return res.status(locked ? 423 : 400).json({
+        message: locked
+          ? 'Too many failed attempts. Account locked for 15 minutes.'
+          : `Invalid credentials. ${remaining} attempt(s) left.`,
       });
     }
 
+    await clearLoginAttempts(Workforce, worker);
+
     const token = jwt.sign(
-      { id: worker._id, role: 'SERVICE' },
+      { id: worker._id, role: 'SERVICE', accountType: 'WORKFORCE', tokenVersion: worker.tokenVersion ?? 0 },
       process.env.JWT_SECRET,
-      { expiresIn: '1h' }
+      { expiresIn: '1h', algorithm: 'HS256' }
     );
+
+    await auditAuth(req, { action: 'WORKFORCE_LOGIN', account: worker, role: 'SERVICE', status: 'SUCCESS' });
 
     return res.status(200).json({
       message: 'Login successful.',
@@ -127,6 +144,12 @@ export const loginWorkforce = async (req, res) => {
       },
     });
   } catch (error) {
-    return res.status(500).json({ message: 'Server error.', error: error.message });
+    console.error('loginWorkforce error:', error);
+    return res.status(500).json({ message: 'Server error.' });
   }
+};
+
+export const logoutWorkforce = async (req, res) => {
+  await auditAuth(req, { action: 'WORKFORCE_LOGOUT', account: req.user, role: 'SERVICE', status: 'SUCCESS' });
+  return res.status(200).json({ success: true, message: 'Logged out successfully.' });
 };

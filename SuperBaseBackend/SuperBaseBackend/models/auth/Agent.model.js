@@ -80,10 +80,23 @@ const agentSchema = new mongoose.Schema(
     transactionPin: { type: String, default: null },
     role: { type: String, enum: ['AGENT', 'AGENCY_ADMIN'], default: 'AGENT' },
 
+    // Account Security & Session Control
+    status: {
+      type: String,
+      enum: ['ACTIVE', 'SUSPENDED', 'PENDING', 'BANNED'],
+      default: 'ACTIVE',
+      index: true,
+    },
+    tokenVersion: { type: Number, default: 0 },
+    loginAttempts: { type: Number, default: 0 },
+    lockUntil: { type: Date, default: null },
+    pinAttempts: { type: Number, default: 0 },
+    pinLockedUntil: { type: Date, default: null },
+
     // Financial Wallet Balances
-    availableBalance: { type: Number, default: 0 },
-    pendingBalance: { type: Number, default: 0 },
-    totalRevenue: { type: Number, default: 0 },
+    availableBalance: { type: Number, default: 0, min: 0 },
+    pendingBalance: { type: Number, default: 0, min: 0 },
+    totalRevenue: { type: Number, default: 0, min: 0 },
 
     // Embedded Lists
     transactions: [transactionSchema],
@@ -104,5 +117,7 @@ const agentSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+agentSchema.index({ role: 1, status: 1 });
 
 export default mongoose.model('Agent', agentSchema);

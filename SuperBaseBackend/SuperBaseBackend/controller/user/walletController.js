@@ -1,9 +1,10 @@
+import crypto from 'crypto';
 import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
 import User from '../../models/auth/User.model.js';
 import { FinancePayoutRequest } from '../../models/finance/FinanceLedger.model.js';
 
-// High-precision transaction ref generator
-const generateTxRef = () => `TXN-${Date.now()}-${Math.floor(100000 + Math.random() * 900000)}`;
+const generateTxRef = () =>
+  `TXN-${Date.now().toString(36).toUpperCase()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
 // @desc    Get user wallet, escrow, bank accounts & transaction summary
 // @route   GET /wallet/view
@@ -37,15 +38,15 @@ export const getWalletOverview = async (req, res) => {
       category: escrow.category,
       cautionFee: escrow.cautionAmount,
       status: escrow.status,
-      period: escrow.checkOutDate 
-        ? `Checkout: ${new Date(escrow.checkOutDate).toLocaleDateString()}` 
+      period: escrow.checkOutDate
+        ? `Checkout: ${new Date(escrow.checkOutDate).toLocaleDateString()}`
         : 'Active Tenancy',
       refundWindow: escrow.category === 'Short-Let' ? '3-4 Hours post-checkout' : '2-3 Days post-checkout',
       canApplyRefund: escrow.status === 'Checked Out',
-      isPending: escrow.status === 'Inspection Pending'
+      isPending: escrow.status === 'Inspection Pending',
     }));
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       data: {
         balance: user.walletBalance || 0,
@@ -53,25 +54,30 @@ export const getWalletOverview = async (req, res) => {
         totalCautionFeeHeld,
         activeBookings: formattedBookings,
         bankAccounts: user.bankAccounts || [],
-        transactions: (user.transactions || []).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-      }
+        transactions: (user.transactions || []).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)),
+      },
     });
   } catch (error) {
     console.error('Wallet Overview Error:', error);
-    res.status(500).json({ success: false, message: error.message || 'Server error loading wallet.' });
+    return res.status(500).json({ success: false, message: 'Server error loading wallet.' });
   }
 };
 
-// @desc    Fund Wallet (Deposit)
+// @desc    Fund Wallet (Manual Deposit — disabled in production except for SUPER_ADMIN)
 // @route   POST /wallet/topup
 // @access  Private
 export const fundWallet = async (req, res) => {
   try {
-    const { amount } = req.body;
-    const amountNum = Number(amount);
+    if (process.env.NODE_ENV === 'production' && req.user?.role !== 'SUPER_ADMIN') {
+      return res.status(403).json({
+        success: false,
+        message: 'Direct manual wallet top-ups are disabled in production. Use a verified payment gateway.',
+      });
+    }
 
-    if (!amountNum || isNaN(amountNum) || amountNum <= 0) {
-      return res.status(400).json({ success: false, message: 'Provide a valid positive top-up amount' });
+    const amountNum = Number(req.body?.amount);
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      return res.status(400).json({ success: false, message: 'Provide a valid positive top-up amount.' });
     }
 
     const userId = req.user?._id || req.user?.id;
@@ -79,38 +85,36 @@ export const fundWallet = async (req, res) => {
       return res.status(401).json({ success: false, message: 'Unauthorized: User authentication required.' });
     }
 
-    const user = await User.findById(userId);
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'User account not found' });
-    }
-
-    // Update wallet balance
-    user.walletBalance = (user.walletBalance || 0) + amountNum;
-
-    // Push new transaction into user's embedded array
     const newTx = {
       txRef: generateTxRef(),
       title: 'Manual Wallet Deposit',
       category: 'Deposit',
       amount: amountNum,
       type: 'credit',
-      status: 'Completed'
+      status: 'Completed',
     };
 
-    user.transactions.push(newTx);
-    await user.save();
+    const user = await User.findByIdAndUpdate(
+      userId,
+      { $inc: { walletBalance: amountNum }, $push: { transactions: newTx } },
+      { new: true }
+    );
+
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User account not found.' });
+    }
 
     return res.status(200).json({
       success: true,
       message: 'Wallet funded successfully',
       data: {
         newBalance: user.walletBalance,
-        transaction: user.transactions[user.transactions.length - 1]
-      }
+        transaction: user.transactions[user.transactions.length - 1],
+      },
     });
   } catch (error) {
     console.error('Fund Wallet Error:', error);
-    return res.status(500).json({ success: false, message: error.message || 'Failed to fund wallet.' });
+    return res.status(500).json({ success: false, message: 'Failed to fund wallet.' });
   }
 };
 
@@ -119,17 +123,17 @@ export const fundWallet = async (req, res) => {
 // @access  Private
 export const withdrawFunds = async (req, res) => {
   try {
-    const { amount, bankAccount } = req.body;
+    const { amount, bankAccount, pin } = req.body || {};
     const amountNum = Number(amount);
 
     if (!Number.isFinite(amountNum) || amountNum <= 0) {
-      return res.status(400).json({ success: false, message: 'Provide a valid withdrawal amount' });
+      return res.status(400).json({ success: false, message: 'Provide a valid withdrawal amount.' });
     }
 
     const userId = req.user?._id || req.user?.id;
     const user = await User.findById(userId);
     if (!user) {
-      return res.status(404).json({ success: false, message: 'User not found' });
+      return res.status(404).json({ success: false, message: 'User not found.' });
     }
 
     const bank = user.bankAccounts?.find((b) => `${b.bankName} - ${b.accountNumber}` === bankAccount);
@@ -138,14 +142,13 @@ export const withdrawFunds = async (req, res) => {
     }
 
     try {
-      await verifyTransactionPin(User, userId, req.body?.pin);
+      await verifyTransactionPin(User, userId, pin);
     } catch (error) {
       return pinErrorResponse(res, error);
     }
 
     const txRef = generateTxRef();
 
-    // Hold the money in one step so two requests cannot use the same balance
     const held = await User.findOneAndUpdate(
       {
         _id: userId,
@@ -189,7 +192,6 @@ export const withdrawFunds = async (req, res) => {
         payableAmount: amountNum,
       });
     } catch (error) {
-      // Finance never received it, so release the hold
       await User.updateOne(
         { _id: userId },
         { $inc: { pendingWithdrawal: -amountNum }, $pull: { transactions: { txRef } } }
@@ -213,13 +215,12 @@ export const withdrawFunds = async (req, res) => {
 // @access  Private
 export const requestCautionRefund = async (req, res) => {
   try {
-    const { bookingId } = req.body;
+    const { bookingId } = req.body || {};
     const userId = req.user?._id || req.user?.id;
 
     const user = await User.findById(userId);
-
     if (!user) {
-      return res.status(404).json({ success: false, message: 'User account not found' });
+      return res.status(404).json({ success: false, message: 'User account not found.' });
     }
 
     const escrow = (user.cautionEscrows || []).find(
@@ -227,24 +228,26 @@ export const requestCautionRefund = async (req, res) => {
     );
 
     if (!escrow) {
-      return res.status(404).json({ success: false, message: 'Escrow booking record not found' });
+      return res.status(404).json({ success: false, message: 'Escrow booking record not found.' });
     }
 
     if (escrow.status !== 'Checked Out') {
-      return res.status(400).json({ success: false, message: 'Cannot apply for refund for active or already processed tenancies' });
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot apply for refund for active or already processed tenancies.',
+      });
     }
 
     escrow.status = 'Inspection Pending';
     escrow.refundRequestedAt = new Date();
-
     await user.save();
 
     return res.status(200).json({
       success: true,
-      message: 'Refund inspection request submitted'
+      message: 'Refund inspection request submitted.',
     });
   } catch (error) {
     console.error('Refund Request Error:', error);
-    return res.status(500).json({ success: false, message: error.message || 'Failed to submit refund request.' });
+    return res.status(500).json({ success: false, message: 'Failed to submit refund request.' });
   }
 };

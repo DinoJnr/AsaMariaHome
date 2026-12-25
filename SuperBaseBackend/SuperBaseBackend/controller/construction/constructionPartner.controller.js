@@ -2,25 +2,26 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { ConstructionPartner } from '../../models/construction/ConstructionPartner.model.js';
 import { PartnerFinanceWallet, FinancePayoutRequest } from '../../models/finance/FinanceLedger.model.js';
+import {
+  isAccountLocked,
+  recordFailedLogin,
+  clearLoginAttempts,
+  auditAuth,
+} from '../../utils/authSecurity.js';
 
-/**
- * Register Construction Partnered Firm
- * Endpoint: POST /construction-partner/register
- */
 export const registerConstructionPartner = async (req, res) => {
   try {
     const { companyName, contactPerson, email, phone, regNumber, password } = req.body || {};
+    const cleanEmail = String(email || '').toLowerCase().trim();
+    const cleanReg = String(regNumber || '').trim();
 
-    if (!companyName || !contactPerson || !email || !phone || !regNumber || !password) {
+    if (!companyName || !contactPerson || !cleanEmail || !phone || !cleanReg || !password) {
       return res.status(400).json({ success: false, message: 'All registration fields are required.' });
     }
 
-    const cleanEmail = email.toLowerCase().trim();
-
     const existingPartner = await ConstructionPartner.findOne({
-      $or: [{ email: cleanEmail }, { regNumber: regNumber.trim() }],
+      $or: [{ email: cleanEmail }, { regNumber: cleanReg }],
     });
-
     if (existingPartner) {
       return res.status(400).json({
         success: false,
@@ -28,17 +29,17 @@ export const registerConstructionPartner = async (req, res) => {
       });
     }
 
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
+    const hashedPassword = await bcrypt.hash(String(password), 10);
 
     const newPartner = await ConstructionPartner.create({
-      companyName,
-      contactPerson,
+      companyName: String(companyName).trim(),
+      contactPerson: String(contactPerson).trim(),
       email: cleanEmail,
-      phone,
-      regNumber: regNumber.trim(),
+      phone: String(phone).trim(),
+      regNumber: cleanReg,
       password: hashedPassword,
       status: 'ACTIVE',
+      tokenVersion: 0,
     });
 
     const token = jwt.sign(
@@ -47,10 +48,13 @@ export const registerConstructionPartner = async (req, res) => {
         email: newPartner.email,
         role: 'CONSTRUCTION_PARTNER',
         accountType: 'CONSTRUCTION',
+        tokenVersion: 0,
       },
       process.env.JWT_SECRET,
-      { expiresIn: '1h' }
+      { expiresIn: '1h', algorithm: 'HS256' }
     );
+
+    await auditAuth(req, { action: 'CONSTRUCTION_REGISTER', account: newPartner, role: 'CONSTRUCTION_PARTNER', status: 'SUCCESS' });
 
     return res.status(201).json({
       success: true,
@@ -68,22 +72,15 @@ export const registerConstructionPartner = async (req, res) => {
       },
     });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      message: 'Server error during construction partner registration.',
-      error: error.message,
-    });
+    console.error('registerConstructionPartner error:', error);
+    return res.status(500).json({ success: false, message: 'Server error during construction partner registration.' });
   }
 };
 
-/**
- * Login Construction Partnered Firm
- * Endpoint: POST /construction-partner/login
- */
 export const loginConstructionPartner = async (req, res) => {
   try {
-    const { email, password } = req.body || {};
-    const cleanEmail = (email || '').toLowerCase().trim();
+    const cleanEmail = String(req.body?.email || '').toLowerCase().trim();
+    const password = String(req.body?.password || '');
 
     if (!cleanEmail || !password) {
       return res.status(400).json({ success: false, message: 'Email and password are required.' });
@@ -91,17 +88,33 @@ export const loginConstructionPartner = async (req, res) => {
 
     const partner = await ConstructionPartner.findOne({ email: cleanEmail });
     if (!partner) {
+      await auditAuth(req, { action: 'CONSTRUCTION_LOGIN', email: cleanEmail, role: 'CONSTRUCTION_PARTNER', status: 'FAILURE', reason: 'NOT_FOUND' });
       return res.status(400).json({ success: false, message: 'Invalid partner firm credentials.' });
     }
 
-    if (partner.status === 'SUSPENDED') {
-      return res.status(403).json({ success: false, message: 'Partner firm account suspended. Contact AsaMaria Admin.' });
+    if (isAccountLocked(partner)) {
+      await auditAuth(req, { action: 'CONSTRUCTION_LOGIN', account: partner, role: 'CONSTRUCTION_PARTNER', status: 'FAILURE', reason: 'LOCKED' });
+      return res.status(423).json({ success: false, message: 'Account temporarily locked after too many failed attempts.' });
+    }
+
+    if (partner.status !== 'ACTIVE') {
+      await auditAuth(req, { action: 'CONSTRUCTION_LOGIN', account: partner, role: 'CONSTRUCTION_PARTNER', status: 'FAILURE', reason: partner.status });
+      return res.status(403).json({ success: false, message: `Partner firm account is ${partner.status.toLowerCase()}.` });
     }
 
     const isMatch = await bcrypt.compare(password, partner.password);
     if (!isMatch) {
-      return res.status(400).json({ success: false, message: 'Invalid partner firm credentials.' });
+      const { locked, remaining } = await recordFailedLogin(ConstructionPartner, partner);
+      await auditAuth(req, { action: 'CONSTRUCTION_LOGIN', account: partner, role: 'CONSTRUCTION_PARTNER', status: 'FAILURE', reason: locked ? 'LOCKOUT_TRIGGERED' : 'BAD_PASSWORD' });
+      return res.status(locked ? 423 : 400).json({
+        success: false,
+        message: locked
+          ? 'Too many failed attempts. Account locked for 15 minutes.'
+          : `Invalid partner firm credentials. ${remaining} attempt(s) left.`,
+      });
     }
+
+    await clearLoginAttempts(ConstructionPartner, partner);
 
     const token = jwt.sign(
       {
@@ -109,10 +122,13 @@ export const loginConstructionPartner = async (req, res) => {
         email: partner.email,
         role: 'CONSTRUCTION_PARTNER',
         accountType: 'CONSTRUCTION',
+        tokenVersion: partner.tokenVersion ?? 0,
       },
       process.env.JWT_SECRET,
-      { expiresIn: '1h' }
+      { expiresIn: '1h', algorithm: 'HS256' }
     );
+
+    await auditAuth(req, { action: 'CONSTRUCTION_LOGIN', account: partner, role: 'CONSTRUCTION_PARTNER', status: 'SUCCESS' });
 
     return res.status(200).json({
       success: true,
@@ -128,25 +144,21 @@ export const loginConstructionPartner = async (req, res) => {
       },
     });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      message: 'Server error during partner authentication.',
-      error: error.message,
-    });
+    console.error('loginConstructionPartner error:', error);
+    return res.status(500).json({ success: false, message: 'Server error during partner authentication.' });
   }
 };
 
-/**
- * Get Corporate Bank Payout Settings
- * Endpoint: GET /construction-partner/bank-settings
- */
+export const logoutConstructionPartner = async (req, res) => {
+  await auditAuth(req, { action: 'CONSTRUCTION_LOGOUT', account: req.user, role: 'CONSTRUCTION_PARTNER', status: 'SUCCESS' });
+  return res.status(200).json({ success: true, message: 'Logged out successfully.' });
+};
+
 export const getConstructionBankSettings = async (req, res) => {
   try {
     const partnerId = req.user?._id || req.user?.id;
     const partner = await ConstructionPartner.findById(partnerId).select('-password');
-    if (!partner) {
-      return res.status(404).json({ success: false, message: 'Construction partner not found.' });
-    }
+    if (!partner) return res.status(404).json({ success: false, message: 'Construction partner not found.' });
 
     return res.status(200).json({
       success: true,
@@ -156,25 +168,18 @@ export const getConstructionBankSettings = async (req, res) => {
         accountNumber: partner.accountNumber || '',
         sortCode: partner.sortCode || '',
         bvnStatus: partner.accountNumber ? 'VERIFIED' : 'NOT_SET',
-        verificationDate: partner.bankVerifiedAt
-          ? partner.bankVerifiedAt.toISOString().split('T')[0]
-          : null,
+        verificationDate: partner.bankVerifiedAt ? partner.bankVerifiedAt.toISOString().split('T')[0] : null,
       },
     });
-  } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+  } catch {
+    return res.status(500).json({ success: false, message: 'Server error.' });
   }
 };
 
-/**
- * Save / Update Corporate Bank Payout Settings
- * Endpoint: PUT /construction-partner/bank-settings
- */
 export const updateConstructionBankSettings = async (req, res) => {
   try {
     const partnerId = req.user?._id || req.user?.id;
     const { bankName, accountName, accountNumber, sortCode } = req.body || {};
-
     if (!bankName || !accountName || !accountNumber) {
       return res.status(400).json({
         success: false,
@@ -186,41 +191,29 @@ export const updateConstructionBankSettings = async (req, res) => {
       partnerId,
       {
         $set: {
-          bankName: bankName.trim(),
-          accountName: accountName.trim(),
-          accountNumber: accountNumber.trim(),
-          sortCode: (sortCode || '').trim(),
+          bankName: String(bankName).trim(),
+          accountName: String(accountName).trim(),
+          accountNumber: String(accountNumber).trim(),
+          sortCode: String(sortCode || '').trim(),
           bankVerifiedAt: new Date(),
         },
       },
       { new: true }
     ).select('-password');
 
-    if (!partner) {
-      return res.status(404).json({ success: false, message: 'Construction partner not found.' });
-    }
+    if (!partner) return res.status(404).json({ success: false, message: 'Construction partner not found.' });
 
-    // Sync bank account immediately to PartnerFinanceWallet
     await PartnerFinanceWallet.findOneAndUpdate(
       { partnerId: partner._id },
       {
         $setOnInsert: { partnerModel: 'ConstructionPartner' },
-        $set: {
-          bankName: partner.bankName,
-          accountNumber: partner.accountNumber,
-          accountName: partner.accountName,
-        },
+        $set: { bankName: partner.bankName, accountNumber: partner.accountNumber, accountName: partner.accountName },
       },
       { upsert: true }
     );
 
-    // Update any pending FinancePayoutRequest records so Finance sees the latest bank details
     await FinancePayoutRequest.updateMany(
-      {
-        beneficiaryId: partner._id,
-        streamId: 'construction-fee',
-        stage: { $in: ['INITIATED', 'IN_PROGRESS'] },
-      },
+      { beneficiaryId: partner._id, streamId: 'construction-fee', stage: { $in: ['INITIATED', 'IN_PROGRESS'] } },
       {
         $set: {
           bankName: partner.bankName,
@@ -229,6 +222,8 @@ export const updateConstructionBankSettings = async (req, res) => {
         },
       }
     );
+
+    await auditAuth(req, { action: 'CONSTRUCTION_BANK_UPDATE', account: partner, role: 'CONSTRUCTION_PARTNER', status: 'SUCCESS' });
 
     return res.status(200).json({
       success: true,
@@ -242,7 +237,7 @@ export const updateConstructionBankSettings = async (req, res) => {
         verificationDate: partner.bankVerifiedAt.toISOString().split('T')[0],
       },
     });
-  } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+  } catch {
+    return res.status(500).json({ success: false, message: 'Server error.' });
   }
 };
