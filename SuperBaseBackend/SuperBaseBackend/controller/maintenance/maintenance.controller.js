@@ -330,45 +330,71 @@ export const adminApproveMaterialFee = async (req, res, next) => {
     const pinOk = await verifyStaffPin(req, res);
     if (!pinOk) return;
 
-    const ticket = await MaintenanceTicket.findById(req.params.id)
-      .populate('assignedWorker')
-      .populate('activity');
+    const ticket = await runInTransaction(async (session) => {
+      const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode });
 
-    if (!ticket) return res.status(404).json({ success: false, message: 'Ticket not found.' });
-
-    const materialCost = Number(ticket.materialSubtotal || 0);
-
-    if (ticket.activity && materialCost > 0 && ticket.materialFeeStatus !== 'MATERIAL_FEE_PAID') {
-      const debited = await Activity.findOneAndUpdate(
-        { _id: ticket.activity._id, cautionFee: { $gte: materialCost } },
-        { $inc: { cautionFee: -materialCost } },
-        { new: true }
-      );
-      if (!debited) {
-        return res.status(400).json({
-          success: false,
-          message: `Insufficient tenant caution fee. Required: ₦${materialCost.toLocaleString()}.`,
-        });
-      }
-    }
-
-    ticket.materialFeeStatus = 'MATERIAL_FEE_PAID';
-    ticket.materialPaidAt = new Date();
-    ticket.status = 'MATERIAL_FUNDED_PURCHASING';
-    await ticket.save();
-
-    if (ticket.materialFinanceRequestId) {
-      await FinancePayoutRequest.findOneAndUpdate(
-        { requestId: ticket.materialFinanceRequestId },
+      // Claim the ticket first: a second click or a second staff member finds nothing to claim
+      const claimed = await MaintenanceTicket.findOneAndUpdate(
+        {
+          _id: req.params.id,
+          materialFeeStatus: { $ne: 'MATERIAL_FEE_PAID' },
+          status: { $ne: 'COMPLETED_AND_PAID' },
+        },
         {
           $set: {
-            stage: 'PAID',
-            paidAt: new Date(),
-            processedBy: req.user?.email || 'Property Care & Treasury',
+            materialFeeStatus: 'MATERIAL_FEE_PAID',
+            materialPaidAt: new Date(),
+            status: 'MATERIAL_FUNDED_PURCHASING',
           },
+        },
+        { new: true, session }
+      )
+        .populate('assignedWorker')
+        .populate('activity');
+
+      if (!claimed) {
+        const exists = await MaintenanceTicket.exists({ _id: req.params.id }).session(session);
+        throw exists
+          ? fail(409, 'Materials for this job are already paid or the job is closed.')
+          : fail(404, 'Ticket not found.');
+      }
+
+      const materialCost = Number(claimed.materialSubtotal || 0);
+      if (claimed.activity && materialCost > 0) {
+        const debited = await Activity.findOneAndUpdate(
+          { _id: claimed.activity._id, cautionFee: { $gte: materialCost } },
+          { $inc: { cautionFee: -materialCost } },
+          { new: true, session }
+        );
+        if (!debited) {
+          throw fail(400, `Insufficient tenant caution fee. Required: ₦${materialCost.toLocaleString()}.`);
         }
-      );
-    }
+      }
+
+      if (claimed.materialFinanceRequestId) {
+        const request = await FinancePayoutRequest.findOne({
+          requestId: claimed.materialFinanceRequestId,
+        }).session(session);
+        if (request?.stage === 'REJECTED') {
+          throw fail(409, 'Finance rejected this material request.');
+        }
+        if (request && request.stage !== 'PAID') {
+          await FinancePayoutRequest.updateOne(
+            { _id: request._id },
+            {
+              $set: {
+                stage: 'PAID',
+                paidAt: new Date(),
+                processedBy: req.user?.email || 'Property Care & Treasury',
+              },
+            },
+            { session }
+          );
+        }
+      }
+
+      return claimed;
+    });
 
     return res.status(200).json({
       success: true,
@@ -376,6 +402,9 @@ export const adminApproveMaterialFee = async (req, res, next) => {
       ticket,
     });
   } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     next(error);
   }
 };

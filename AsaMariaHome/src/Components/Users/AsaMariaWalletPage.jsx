@@ -89,14 +89,16 @@ const loadWalletData = async () => {
 
   const availableBalance = Math.max(0, walletBalance - pendingWithdrawal);
 
-  const handleApplyRefund = async (bookingId) => {
-    try {
-      await applyRefundApi(bookingId);
-      await loadWalletData();
-      await refreshWalletBalance();
-    } catch (error) {
-      console.error('Refund application error:', error);
-    }
+  const handleApplyRefund = (bookingId) => {
+    setPinRequest({
+      title: 'Confirm caution refund claim',
+      description: 'Enter your PIN to claim your caution fee back.',
+      onConfirm: async (pin) => {
+        await applyRefundApi(bookingId, pin);
+        await loadWalletData();
+        await refreshWalletBalance();
+      },
+    });
   };
 
   const handleTopUp = async (e) => {

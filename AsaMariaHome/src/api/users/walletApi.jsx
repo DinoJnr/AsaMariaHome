@@ -44,9 +44,9 @@ export const withdrawWalletApi = async (amount, bankAccount, pin) => {
  * Request caution fee refund post-checkout.
  * Backend route: POST /api/wallet/refund-request
  */
-export const applyRefundApi = async (bookingId) => {
+export const applyRefundApi = async (bookingId, pin) => {
   try {
-    const response = await axiosInstance.post('/wallet/refund-request', { bookingId });
+    const response = await axiosInstance.post('/wallet/refund-request', { bookingId, pin });
     return response.data;
   } catch (error) {
     throw error;

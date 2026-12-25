@@ -1144,11 +1144,21 @@ export const updatePayoutRequestStage = async (req, res, next) => {
               throw err;
             }
 
-            await MaintenanceTicket.findOneAndUpdate(
-              { materialFinanceRequestId: payout.requestId },
+            const funded = await MaintenanceTicket.findOneAndUpdate(
+              {
+                materialFinanceRequestId: payout.requestId,
+                materialFeeStatus: { $ne: 'MATERIAL_FEE_PAID' },
+                status: { $ne: 'COMPLETED_AND_PAID' },
+              },
               { $set: { materialFeeStatus: 'MATERIAL_FEE_PAID', materialPaidAt: new Date(), status: 'MATERIAL_FUNDED_PURCHASING' } },
               { session }
             );
+            // The tenant was already charged for this job: throwing undoes the debit above
+            if (!funded && (await MaintenanceTicket.exists({ materialFinanceRequestId: payout.requestId }).session(session))) {
+              const err = new Error('The tenant has already been charged for these materials.');
+              err.statusCode = 409;
+              throw err;
+            }
           } else {
             const wallet = await PartnerFinanceWallet.findOneAndUpdate(
               { partnerId: payout.beneficiaryId, availableBalance: { $gte: payout.payableAmount } },
@@ -1226,14 +1236,20 @@ export const updatePayoutRequestStage = async (req, res, next) => {
       });
     }
 
-    payout.stage = stage;
-    payout.processedBy = actorIdentifier;
-    await payout.save();
+    // Only move a payout that is still open, so this can never overwrite PAID or REJECTED
+    const moved = await FinancePayoutRequest.findOneAndUpdate(
+      { _id: payout._id, stage: { $nin: ['PAID', 'REJECTED'] } },
+      { $set: { stage, processedBy: actorIdentifier } },
+      { new: true }
+    );
+    if (!moved) {
+      return res.status(409).json({ success: false, message: 'Payout has already been processed.' });
+    }
 
     return res.status(200).json({
       success: true,
       message: `Payout ${payout.requestId} updated to ${stage}.`,
-      request: payout,
+      request: moved,
     });
   } catch (error) {
     if (error.statusCode) {
