@@ -47,7 +47,8 @@ if (process.env.JWT_SECRET.length < 32) {
   console.warn("WARNING: JWT_SECRET should be at least 32 random characters for production.");
 }
 
-// Block NoSQL operator injection globally (e.g. { "$ne": "" })
+// Keep sanitizeFilter off so internal $in queries do not trigger CastError.
+// Ensure all auth/query inputs are explicitly coerced to strings.
 mongoose.set("sanitizeFilter", false);
 
 const app = express();
@@ -92,14 +93,26 @@ app.use(
 app.use(express.urlencoded({ extended: true, limit: "100kb" }));
 app.use(express.json({ limit: "100kb" }));
 
-// Rate Limiters
-const authRateLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 30,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { success: false, message: "Too many requests, please try again later." },
-});
+// Dedicated Rate Limiter factory (separate bucket per route group)
+const createLimiter = (max, windowMs = 15 * 60 * 1000) =>
+  rateLimit({
+    windowMs,
+    max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: "Too many requests, please try again later." },
+  });
+
+const userAuthLimiter = createLimiter(30);
+const agentAuthLimiter = createLimiter(30);
+const superBizLimiter = createLimiter(30);
+const superBaseAccessLimiter = createLimiter(30);
+const forgotPasswordLimiter = createLimiter(15);
+
+const walletLimiter = createLimiter(120);
+const legalLimiter = createLimiter(120);
+const workforceLimiter = createLimiter(120);
+const constructionLimiter = createLimiter(120);
 
 // Health Check
 app.get("/health", (req, res) => {
@@ -113,21 +126,21 @@ app.get("/health", (req, res) => {
 
 // Routes
 app.use("/finance", financeRoutes);
-app.use("/userauth", authRateLimiter, userAuthRouter);
-app.use("/agentauth", authRateLimiter, agentAuthRouter);
+app.use("/userauth", userAuthLimiter, userAuthRouter);
+app.use("/agentauth", agentAuthLimiter, agentAuthRouter);
 app.use("/agent/properties", agentPropertyRoutes);
 app.use("/user/properties", propertyRoutes);
 app.use("/users", userProfileRoutes);
-app.use("/wallet", authRateLimiter, userWalletRouter);
+app.use("/wallet", walletLimiter, userWalletRouter);
 app.use("/agents", agentProfileRoutes);
 app.use("/agentw", agentWalletRoutues);
-app.use("/legal", authRateLimiter, legalAuthRouter);
+app.use("/legal", legalLimiter, legalAuthRouter);
 app.use("/legal", legalDirectiveRoutes);
-app.use("/workforce", authRateLimiter, workforceRouter);
-app.use("/superbiz", authRateLimiter, superBizPortalRoutes);
-app.use("/superbase/access", authRateLimiter, superBaseAccessRoutes);
+app.use("/workforce", workforceLimiter, workforceRouter);
+app.use("/superbiz", superBizLimiter, superBizPortalRoutes);
+app.use("/superbase/access", superBaseAccessLimiter, superBaseAccessRoutes);
 app.use("/superbase/settings", systemSettingsRoutes);
-app.use("/construction-partner", authRateLimiter, constructionPartnerRoutes);
+app.use("/construction-partner", constructionLimiter, constructionPartnerRoutes);
 app.use("/inspection", inspectionRoutes);
 app.use("/userEscrow", userEscrowRouter);
 app.use("/agentDashboard", agentDashboardRoutes);
@@ -141,7 +154,7 @@ app.use("/superbase", superBaseroutes);
 app.use("/maintenance", maintenanceRoutes);
 app.use("/build-consulting", buildConsultingRoutes);
 app.use("/maintenance-profile", maintenanceProfileRoutes);
-app.use("/forgot-password", authRateLimiter, forgotPasswordRoutes);
+app.use("/forgot-password", forgotPasswordLimiter, forgotPasswordRoutes);
 
 app.use(errorHandler); // keep last
 

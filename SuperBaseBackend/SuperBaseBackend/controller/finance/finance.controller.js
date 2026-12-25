@@ -22,6 +22,7 @@ import {
   syncConstructionPartnerWallet,
   withPartnerLock,
 } from '../../services/constructionBalance.js';
+import { runInTransaction } from '../../utils/withTransaction.js';
 
 const STREAM_METADATA = {
   'agent-fee': { title: 'Agent Fee', path: '/financials/agent-fee', model: 'Agent' },
@@ -515,31 +516,51 @@ export const recordConstructionClientDeposit = async (req, res, next) => {
     }
 
     const filter = {
-      $or: [{ ticketId: projectId }, ...(projectId.match(/^[0-9a-fA-F]{24}$/) ? [{ _id: projectId }] : [])],
+      $or: [
+        { ticketId: projectId },
+        ...(projectId.match(/^[0-9a-fA-F]{24}$/) ? [{ _id: projectId }] : []),
+      ],
     };
 
-    const existing = await BuildProject.findOne(filter);
-    if (!existing) {
-      return res.status(404).json({ success: false, message: 'Build project not found.' });
-    }
+    const project = await runInTransaction(async (session) => {
+      const existing = await BuildProject.findOne(filter).session(session);
+      if (!existing) {
+        const err = new Error('Build project not found.');
+        err.statusCode = 404;
+        throw err;
+      }
 
-    const updateOps = {
-      $inc: { fundedAmount: amount },
-      $push: {
-        transactions: {
-          txId: `DEP-${shortRef()}`,
-          receiptRef,
-          amount,
-          status: `Verified Finance Deposit (${req.user?.email || 'Finance'})`,
+      const updateOps = {
+        $inc: { fundedAmount: amount },
+        $push: {
+          transactions: {
+            txId: `DEP-${shortRef()}`,
+            receiptRef,
+            amount,
+            status: `Verified Finance Deposit (${req.user?.email || 'Finance'})`,
+          },
         },
-      },
-    };
+      };
 
-    if (existing.status === 'Accepted' || existing.status === 'Quotation Ready') {
-      updateOps.$set = { status: 'Under Construction' };
-    }
+      if (existing.status === 'Accepted' || existing.status === 'Quotation Ready') {
+        updateOps.$set = { status: 'Under Construction' };
+      }
 
-    const project = await BuildProject.findByIdAndUpdate(existing._id, updateOps, { new: true });
+      // Prevents recording the same receiptRef twice inside the same project
+      const updated = await BuildProject.findOneAndUpdate(
+        { _id: existing._id, 'transactions.receiptRef': { $ne: receiptRef } },
+        updateOps,
+        { new: true, session }
+      );
+
+      if (!updated) {
+        const err = new Error('This deposit receipt reference has already been recorded.');
+        err.statusCode = 409;
+        throw err;
+      }
+
+      return updated;
+    });
 
     const partnerId = project.assignedPartner || project.quotingPartner;
     if (partnerId) {
@@ -552,6 +573,9 @@ export const recordConstructionClientDeposit = async (req, res, next) => {
       fundedAmount: project.fundedAmount,
     });
   } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     if (error.code === 11000) {
       return res.status(409).json({
         success: false,
@@ -561,7 +585,6 @@ export const recordConstructionClientDeposit = async (req, res, next) => {
     next(error);
   }
 };
-
 export const executeConstructionSiteWire = async (req, res, next) => {
   try {
     const pinOk = await verifyStaffPin(req, res);
@@ -921,40 +944,49 @@ export const updatePayoutRequestStage = async (req, res, next) => {
     }
 
     if (stage === 'REJECTED') {
-      const lockedRejected = await FinancePayoutRequest.findOneAndUpdate(
-        { _id: payout._id, stage: { $nin: ['PAID', 'REJECTED'] } },
-        { $set: { stage: 'REJECTED', processedBy: actorIdentifier } },
-        { new: true }
-      );
-      if (!lockedRejected) {
-        return res.status(409).json({ success: false, message: 'Payout status was already updated.' });
-      }
+      const lockedRejected = await runInTransaction(async (session) => {
+        const locked = await FinancePayoutRequest.findOneAndUpdate(
+          { _id: payout._id, stage: { $nin: ['PAID', 'REJECTED'] } },
+          { $set: { stage: 'REJECTED', processedBy: actorIdentifier } },
+          { new: true, session }
+        );
+        if (!locked) {
+          const err = new Error('Payout status was already updated.');
+          err.statusCode = 409;
+          throw err;
+        }
 
-      if (payout.streamId === 'agent-fee') {
-        await Agent.updateOne(
-          { _id: payout.beneficiaryId, 'transactions.txRef': payout.requestId, 'transactions.status': 'Pending' },
-          {
-            $inc: { pendingBalance: -payout.payableAmount },
-            $set: {
-              'transactions.$.status': 'Failed',
-              'transactions.$.remarks': 'Declined by Finance Department',
+        if (payout.streamId === 'agent-fee') {
+          await Agent.updateOne(
+            { _id: payout.beneficiaryId, 'transactions.txRef': payout.requestId, 'transactions.status': 'Pending' },
+            {
+              $inc: { pendingBalance: -payout.payableAmount },
+              $set: {
+                'transactions.$.status': 'Failed',
+                'transactions.$.remarks': 'Declined by Finance Department',
+              },
             },
-          }
-        );
-      } else if (payout.streamId === 'legal-fee') {
-        await LegalWithdrawal.findOneAndUpdate(
-          { requestId: payout.requestId },
-          { $set: { status: 'REJECTED', note: 'Declined by Finance Department' } }
-        );
-      } else if (payout.streamId === 'user-wallet') {
-        await User.updateOne(
-          { _id: payout.beneficiaryId, 'transactions.txRef': payout.requestId, 'transactions.status': 'Pending' },
-          {
-            $inc: { pendingWithdrawal: -payout.payableAmount },
-            $set: { 'transactions.$.status': 'Failed' },
-          }
-        );
-      }
+            { session }
+          );
+        } else if (payout.streamId === 'legal-fee') {
+          await LegalWithdrawal.findOneAndUpdate(
+            { requestId: payout.requestId },
+            { $set: { status: 'REJECTED', note: 'Declined by Finance Department' } },
+            { session }
+          );
+        } else if (payout.streamId === 'user-wallet') {
+          await User.updateOne(
+            { _id: payout.beneficiaryId, 'transactions.txRef': payout.requestId, 'transactions.status': 'Pending' },
+            {
+              $inc: { pendingWithdrawal: -payout.payableAmount },
+              $set: { 'transactions.$.status': 'Failed' },
+            },
+            { session }
+          );
+        }
+
+        return locked;
+      });
 
       return res.status(200).json({
         success: true,
@@ -974,187 +1006,218 @@ export const updatePayoutRequestStage = async (req, res, next) => {
         }
       }
 
-      const claimedPayout = await FinancePayoutRequest.findOneAndUpdate(
-        { _id: payout._id, stage: { $nin: ['PAID', 'REJECTED'] } },
-        { $set: { stage: 'PAID', paidAt: new Date(), processedBy: actorIdentifier } },
-        { new: true }
-      );
-
-      if (!claimedPayout) {
-        return res.status(409).json({ success: false, message: 'Payout has already been processed.' });
-      }
-
-      if (payout.streamId === 'agent-fee') {
-        const agent = await Agent.findOneAndUpdate(
-          { _id: payout.beneficiaryId, availableBalance: { $gte: payout.payableAmount } },
-          { $inc: { availableBalance: -payout.payableAmount, totalRevenue: payout.payableAmount } },
-          { new: true }
+      const claimedPayout = await runInTransaction(async (session) => {
+        const claimed = await FinancePayoutRequest.findOneAndUpdate(
+          { _id: payout._id, stage: { $nin: ['PAID', 'REJECTED'] } },
+          { $set: { stage: 'PAID', paidAt: new Date(), processedBy: actorIdentifier } },
+          { new: true, session }
         );
 
-        if (!agent) {
-          await FinancePayoutRequest.findByIdAndUpdate(payout._id, { $set: { stage: payout.stage, paidAt: null } });
-          return res.status(400).json({ success: false, message: 'Insufficient agent balance for payout.' });
+        if (!claimed) {
+          const err = new Error('Payout has already been processed.');
+          err.statusCode = 409;
+          throw err;
         }
 
-        const existingTxn = agent.transactions.find((t) => t.txRef === payout.requestId);
-        if (existingTxn) {
-          await Agent.updateOne(
-            { _id: agent._id, 'transactions.txRef': payout.requestId },
-            {
-              $inc: { pendingBalance: -payout.payableAmount },
-              $set: {
-                'transactions.$.status': 'Completed',
-                'transactions.$.remarks': `Confirmed & paid by Finance (${actorIdentifier})`,
-              },
-            }
+        if (payout.streamId === 'agent-fee') {
+          const agent = await Agent.findOneAndUpdate(
+            { _id: payout.beneficiaryId, availableBalance: { $gte: payout.payableAmount } },
+            { $inc: { availableBalance: -payout.payableAmount, totalRevenue: payout.payableAmount } },
+            { new: true, session }
           );
-        } else {
-          await Agent.updateOne(
-            { _id: agent._id },
+
+          if (!agent) {
+            const err = new Error('Insufficient agent balance for payout.');
+            err.statusCode = 400;
+            throw err;
+          }
+
+          const existingTxn = agent.transactions.find((t) => t.txRef === payout.requestId);
+          if (existingTxn) {
+            await Agent.updateOne(
+              { _id: agent._id, 'transactions.txRef': payout.requestId },
+              {
+                $inc: { pendingBalance: -payout.payableAmount },
+                $set: {
+                  'transactions.$.status': 'Completed',
+                  'transactions.$.remarks': `Confirmed & paid by Finance (${actorIdentifier})`,
+                },
+              },
+              { session }
+            );
+          } else {
+            await Agent.updateOne(
+              { _id: agent._id },
+              {
+                $push: {
+                  transactions: {
+                    $each: [
+                      {
+                        txRef: payout.requestId,
+                        title: `${payout.feeType} Settlement`,
+                        category: 'Bank Withdrawal',
+                        amount: payout.payableAmount,
+                        type: 'debit',
+                        status: 'Completed',
+                        location: payout.propertyRef,
+                        remarks: payout.notes,
+                      },
+                    ],
+                    $position: 0,
+                  },
+                },
+              },
+              { session }
+            );
+          }
+        } else if (payout.streamId === 'user-wallet') {
+          const updatedUser = await User.findOneAndUpdate(
+            { _id: payout.beneficiaryId, walletBalance: { $gte: payout.payableAmount } },
+            {
+              $inc: { walletBalance: -payout.payableAmount, pendingWithdrawal: -payout.payableAmount },
+              $set: { 'transactions.$[t].status': 'Completed' },
+            },
+            { arrayFilters: [{ 't.txRef': payout.requestId }], new: true, session }
+          );
+          if (!updatedUser) {
+            const err = new Error('Insufficient user wallet balance.');
+            err.statusCode = 400;
+            throw err;
+          }
+        } else if (payout.streamId === 'construction-fee') {
+          if (payout.projectId) {
+            await BuildProject.findByIdAndUpdate(
+              payout.projectId,
+              { $inc: { settledPartnerAmount: payout.payableAmount } },
+              { session }
+            );
+          }
+        } else if (payout.streamId === 'legal-fee') {
+          const counsel = await LegalCounsel.findById(payout.beneficiaryId).session(session);
+          if (!counsel) {
+            const err = new Error('Law firm not found.');
+            err.statusCode = 404;
+            throw err;
+          }
+
+          const { wallet, liveAvailable, livePaid } = await computeLegalFirmBalance(
+            counsel,
+            payout.requestId
+          );
+          if (payout.payableAmount > liveAvailable) {
+            const err = new Error(
+              `Insufficient law firm balance. Available: ₦${liveAvailable.toLocaleString()}, Requested: ₦${payout.payableAmount.toLocaleString()}.`
+            );
+            err.statusCode = 400;
+            throw err;
+          }
+
+          wallet.availableBalance = Math.max(0, liveAvailable - payout.payableAmount);
+          wallet.totalPaidOut = livePaid + payout.payableAmount;
+          await wallet.save({ session });
+
+          await LegalWithdrawal.findOneAndUpdate(
+            { requestId: payout.requestId },
+            { $set: { status: 'APPROVED_PAID', note: `Authorized & paid by Finance (${actorIdentifier})` } },
+            { session }
+          );
+        } else if (payout.streamId === 'fieldwork-force') {
+          const isMaterialRequest =
+            payout.requestId?.startsWith('FWF-MAT-') ||
+            (payout.feeType || '').toLowerCase().includes('material');
+
+          if (isMaterialRequest) {
+            if (!payout.activityId) {
+              const err = new Error('No linked tenant lease (activityId) found for this material request.');
+              err.statusCode = 400;
+              throw err;
+            }
+
+            const debited = await Activity.findOneAndUpdate(
+              { _id: payout.activityId, cautionFee: { $gte: payout.payableAmount } },
+              { $inc: { cautionFee: -payout.payableAmount } },
+              { new: true, session }
+            );
+            if (!debited) {
+              const err = new Error('Insufficient tenant caution fee.');
+              err.statusCode = 400;
+              throw err;
+            }
+
+            await MaintenanceTicket.findOneAndUpdate(
+              { materialFinanceRequestId: payout.requestId },
+              { $set: { materialFeeStatus: 'MATERIAL_FEE_PAID', materialPaidAt: new Date(), status: 'MATERIAL_FUNDED_PURCHASING' } },
+              { session }
+            );
+          } else {
+            const wallet = await PartnerFinanceWallet.findOneAndUpdate(
+              { partnerId: payout.beneficiaryId, availableBalance: { $gte: payout.payableAmount } },
+              { $inc: { availableBalance: -payout.payableAmount, totalPaidOut: payout.payableAmount } },
+              { new: true, session }
+            );
+            if (!wallet) {
+              const err = new Error('Insufficient contractor balance.');
+              err.statusCode = 400;
+              throw err;
+            }
+          }
+        } else if (payout.streamId === 'caution-refund' && payout.beneficiaryCode) {
+          const activity = await Activity.findOneAndUpdate(
+            { activityId: payout.beneficiaryCode, cautionFee: { $gte: payout.payableAmount } },
+            { $inc: { cautionFee: -payout.payableAmount } },
+            { new: true, session }
+          );
+
+          if (!activity) {
+            const err = new Error('Insufficient caution fee balance.');
+            err.statusCode = 400;
+            throw err;
+          }
+
+          await User.findByIdAndUpdate(
+            payout.beneficiaryId,
             {
               $push: {
                 transactions: {
-                  $each: [
-                    {
-                      txRef: payout.requestId,
-                      title: `${payout.feeType} Settlement`,
-                      category: 'Bank Withdrawal',
-                      amount: payout.payableAmount,
-                      type: 'debit',
-                      status: 'Completed',
-                      location: payout.propertyRef,
-                      remarks: payout.notes,
-                    },
-                  ],
-                  $position: 0,
+                  txRef: payout.requestId,
+                  title: `Caution Fee Refund (${payout.propertyRef})`,
+                  category: 'Caution Refund',
+                  amount: payout.payableAmount,
+                  type: 'credit',
+                  status: 'Completed',
                 },
               },
-            }
-          );
-        }
-      } else if (payout.streamId === 'user-wallet') {
-        const updatedUser = await User.findOneAndUpdate(
-          { _id: payout.beneficiaryId, walletBalance: { $gte: payout.payableAmount } },
-          {
-            $inc: { walletBalance: -payout.payableAmount, pendingWithdrawal: -payout.payableAmount },
-            $set: { 'transactions.$[t].status': 'Completed' },
-          },
-          { arrayFilters: [{ 't.txRef': payout.requestId }], new: true }
-        );
-        if (!updatedUser) {
-          await FinancePayoutRequest.findByIdAndUpdate(payout._id, { $set: { stage: payout.stage, paidAt: null } });
-          return res.status(400).json({ success: false, message: 'Insufficient user wallet balance.' });
-        }
-      } else if (payout.streamId === 'construction-fee') {
-        if (payout.projectId) {
-          await BuildProject.findByIdAndUpdate(payout.projectId, {
-            $inc: { settledPartnerAmount: payout.payableAmount },
-          });
-        }
-        await syncConstructionPartnerWallet(payout.beneficiaryId);
-      } else if (payout.streamId === 'legal-fee') {
-        const counsel = await LegalCounsel.findById(payout.beneficiaryId);
-        if (!counsel) {
-          await FinancePayoutRequest.findByIdAndUpdate(payout._id, { $set: { stage: payout.stage, paidAt: null } });
-          return res.status(404).json({ success: false, message: 'Law firm not found.' });
-        }
-
-        const { wallet, liveAvailable, livePaid } = await computeLegalFirmBalance(counsel, payout.requestId);
-        if (payout.payableAmount > liveAvailable) {
-          await FinancePayoutRequest.findByIdAndUpdate(payout._id, { $set: { stage: payout.stage, paidAt: null } });
-          return res.status(400).json({
-            success: false,
-            message: `Insufficient law firm balance. Available: ₦${liveAvailable.toLocaleString()}, Requested: ₦${payout.payableAmount.toLocaleString()}.`,
-          });
-        }
-
-        wallet.availableBalance = Math.max(0, liveAvailable - payout.payableAmount);
-        wallet.totalPaidOut = livePaid + payout.payableAmount;
-        await wallet.save();
-
-        await LegalWithdrawal.findOneAndUpdate(
-          { requestId: payout.requestId },
-          { $set: { status: 'APPROVED_PAID', note: `Authorized & paid by Finance (${actorIdentifier})` } }
-        );
-      } else if (payout.streamId === 'fieldwork-force') {
-        const isMaterialRequest =
-          payout.requestId?.startsWith('FWF-MAT-') ||
-          (payout.feeType || '').toLowerCase().includes('material');
-
-        if (isMaterialRequest) {
-          if (!payout.activityId) {
-            await FinancePayoutRequest.findByIdAndUpdate(payout._id, { $set: { stage: payout.stage, paidAt: null } });
-            return res.status(400).json({
-              success: false,
-              message: 'No linked tenant lease (activityId) found for this material request.',
-            });
-          }
-
-          const debited = await Activity.findOneAndUpdate(
-            { _id: payout.activityId, cautionFee: { $gte: payout.payableAmount } },
-            { $inc: { cautionFee: -payout.payableAmount } },
-            { new: true }
-          );
-          if (!debited) {
-            await FinancePayoutRequest.findByIdAndUpdate(payout._id, { $set: { stage: payout.stage, paidAt: null } });
-            return res.status(400).json({ success: false, message: 'Insufficient tenant caution fee.' });
-          }
-
-          await MaintenanceTicket.findOneAndUpdate(
-            { materialFinanceRequestId: payout.requestId },
-            { $set: { materialFeeStatus: 'MATERIAL_FEE_PAID', materialPaidAt: new Date(), status: 'MATERIAL_FUNDED_PURCHASING' } }
-          );
-        } else {
-          const wallet = await PartnerFinanceWallet.findOneAndUpdate(
-            { partnerId: payout.beneficiaryId, availableBalance: { $gte: payout.payableAmount } },
-            { $inc: { availableBalance: -payout.payableAmount, totalPaidOut: payout.payableAmount } },
-            { new: true }
-          );
-          if (!wallet) {
-            await FinancePayoutRequest.findByIdAndUpdate(payout._id, { $set: { stage: payout.stage, paidAt: null } });
-            return res.status(400).json({ success: false, message: 'Insufficient contractor balance.' });
-          }
-        }
-      } else if (payout.streamId === 'caution-refund' && payout.beneficiaryCode) {
-        const activity = await Activity.findOneAndUpdate(
-          { activityId: payout.beneficiaryCode, cautionFee: { $gte: payout.payableAmount } },
-          { $inc: { cautionFee: -payout.payableAmount } },
-          { new: true }
-        );
-
-        if (!activity) {
-          await FinancePayoutRequest.findByIdAndUpdate(payout._id, { $set: { stage: payout.stage, paidAt: null } });
-          return res.status(400).json({ success: false, message: 'Insufficient caution fee balance.' });
-        }
-
-        await User.findByIdAndUpdate(payout.beneficiaryId, {
-          $push: {
-            transactions: {
-              txRef: payout.requestId,
-              title: `Caution Fee Refund (${payout.propertyRef})`,
-              category: 'Caution Refund',
-              amount: payout.payableAmount,
-              type: 'credit',
-              status: 'Completed',
             },
-          },
-        });
-      }
+            { session }
+          );
+        }
 
-      await OutwardTransaction.create({
-        txnId: `TXN-${shortRef()}`,
-        propertyId: payout.beneficiaryCode || payout.requestId,
-        propertyName: payout.propertyRef || payout.streamTitle,
-        description: `${payout.streamTitle}: ${payout.notes || payout.feeType}`,
-        deductionType: payout.streamId === 'caution-refund' ? 'CAUTION_REFUND' : 'DIRECT_DISBURSEMENT',
-        providerName: payout.beneficiaryName,
-        providerGmail: payout.beneficiaryEmail || `${payout.streamId}@asamaria.com`,
-        grossInvoice: payout.requestedAmount,
-        tenantDebitedTotal: payout.requestedAmount,
-        providerNetPaid: payout.payableAmount,
-        platformFeeEarned: 0,
-        status: 'COMPLETED',
+        await OutwardTransaction.create(
+          [
+            {
+              txnId: `TXN-${shortRef()}`,
+              propertyId: payout.beneficiaryCode || payout.requestId,
+              propertyName: payout.propertyRef || payout.streamTitle,
+              description: `${payout.streamTitle}: ${payout.notes || payout.feeType}`,
+              deductionType: payout.streamId === 'caution-refund' ? 'CAUTION_REFUND' : 'DIRECT_DISBURSEMENT',
+              providerName: payout.beneficiaryName,
+              providerGmail: payout.beneficiaryEmail || `${payout.streamId}@asamaria.com`,
+              grossInvoice: payout.requestedAmount,
+              tenantDebitedTotal: payout.requestedAmount,
+              providerNetPaid: payout.payableAmount,
+              platformFeeEarned: 0,
+              status: 'COMPLETED',
+            },
+          ],
+          { session }
+        );
+
+        return claimed;
       });
+
+      if (payout.streamId === 'construction-fee') {
+        await syncConstructionPartnerWallet(payout.beneficiaryId);
+      }
 
       return res.status(200).json({
         success: true,
@@ -1173,10 +1236,12 @@ export const updatePayoutRequestStage = async (req, res, next) => {
       request: payout,
     });
   } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     next(error);
   }
 };
-
 export const getPropertyCautionLedgers = async (req, res, next) => {
   try {
     const [rentalActivities, agents, counsels, workers] = await Promise.all([

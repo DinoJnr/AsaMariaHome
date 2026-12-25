@@ -1,5 +1,10 @@
 import { Property } from "../../models/agent/Property.model.js";
 
+// Helper: verify the logged-in user owns the property containing this inspection
+const isPropertyOwner = (property, userId) => {
+  return String(property.agent) === String(userId);
+};
+
 // 1. USER: Push an inspection request directly into property.inspections
 export const requestInspection = async (req, res) => {
   try {
@@ -32,7 +37,7 @@ export const requestInspection = async (req, res) => {
   }
 };
 
-// AGENT: Retrieve and flatten inspections across all agent properties
+// 2. AGENT: Retrieve and flatten inspections across all agent properties
 export const getAgentInspections = async (req, res) => {
   try {
     const agentId = req.user._id;
@@ -73,7 +78,8 @@ export const getAgentInspections = async (req, res) => {
     return res.status(500).json({ success: false, message: "Failed to fetch inspection requests." });
   }
 };
-// 3. AGENT: Update subdocument status
+
+// 3. AGENT: Update subdocument status (owner-only)
 export const updateInspectionStatus = async (req, res) => {
   try {
     const { inspectionId } = req.params;
@@ -82,6 +88,13 @@ export const updateInspectionStatus = async (req, res) => {
     const property = await Property.findOne({ "inspections._id": inspectionId });
     if (!property) {
       return res.status(404).json({ success: false, message: "Inspection not found." });
+    }
+
+    if (!isPropertyOwner(property, req.user._id)) {
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden: you can only update inspections for your own properties.",
+      });
     }
 
     const inspection = property.inspections.id(inspectionId);
@@ -101,7 +114,7 @@ export const updateInspectionStatus = async (req, res) => {
   }
 };
 
-// 4. AGENT: Reply to subdocument inspection
+// 4. AGENT: Reply to subdocument inspection (owner-only)
 export const replyToInspection = async (req, res) => {
   try {
     const { inspectionId } = req.params;
@@ -110,6 +123,13 @@ export const replyToInspection = async (req, res) => {
     const property = await Property.findOne({ "inspections._id": inspectionId });
     if (!property) {
       return res.status(404).json({ success: false, message: "Inspection not found." });
+    }
+
+    if (!isPropertyOwner(property, req.user._id)) {
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden: you can only reply to inspections for your own properties.",
+      });
     }
 
     const inspection = property.inspections.id(inspectionId);

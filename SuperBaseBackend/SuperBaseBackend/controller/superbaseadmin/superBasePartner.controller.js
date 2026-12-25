@@ -241,7 +241,7 @@ export const getAllPartners = wrap(async (req, res) => {
 // PATCH /superbase/partners/:category/:id/verify
 export const togglePartnerVerification = wrap(async (req, res) => {
   const { category, id } = req.params;
-  const { isVerified } = req.body;
+  const { isVerified } = req.body || {};
 
   let Model;
   if (category === 'Legal') Model = LegalCounsel;
@@ -255,6 +255,8 @@ export const togglePartnerVerification = wrap(async (req, res) => {
   partner.isVerified = Boolean(isVerified);
   if (category === 'Construction Firm') {
     partner.status = partner.isVerified ? 'ACTIVE' : 'PENDING_VERIFICATION';
+  } else if (category === 'Legal' || category === 'Fieldwork') {
+    partner.status = partner.isVerified ? 'Active' : 'Pending';
   }
   await partner.save();
 
@@ -262,33 +264,39 @@ export const togglePartnerVerification = wrap(async (req, res) => {
     success: true,
     message: `Verification status updated to ${partner.isVerified}`,
     isVerified: partner.isVerified,
+    status: partner.status,
   });
 });
 
 // PATCH /superbase/partners/:category/:id/status
 export const togglePartnerStatus = wrap(async (req, res) => {
   const { category, id } = req.params;
-  const { status } = req.body;
+  const normalizedStatus = String(req.body?.status || '').toUpperCase();
 
   let Model;
   if (category === 'Legal') Model = LegalCounsel;
   else if (category === 'Construction Firm') Model = ConstructionPartner;
   else if (category === 'Fieldwork') Model = Workforce;
   else if (category === 'Agents') Model = Agent;
+  else return res.status(400).json({ message: 'Invalid partner category.' });
 
   const partner = await Model.findById(id);
   if (!partner) return res.status(404).json({ message: 'Partner not found.' });
 
   if (category === 'Legal' || category === 'Fieldwork') {
-    partner.status = status === 'ACTIVE' ? 'Active' : status === 'SUSPENDED' ? 'Suspended' : 'Pending';
-  } else if (category === 'Construction Firm') {
-    partner.status = status;
+    partner.status =
+      normalizedStatus === 'ACTIVE'
+        ? 'Active'
+        : normalizedStatus === 'SUSPENDED'
+          ? 'Suspended'
+          : 'Pending';
+  } else if (category === 'Construction Firm' || category === 'Agents') {
+    partner.status = normalizedStatus;
   }
   await partner.save();
 
-  res.json({ success: true, message: `Partner status updated to ${status}`, status });
+  res.json({ success: true, message: `Partner status updated to ${partner.status}`, status: partner.status });
 });
-
 // PATCH /superbase/partners/:category/:id/profile
 export const updatePartnerProfile = wrap(async (req, res) => {
   const { category, id } = req.params;

@@ -11,6 +11,7 @@ import {
   PartnerFinanceWallet,
   OutwardTransaction,
 } from '../../models/finance/FinanceLedger.model.js';
+import { runInTransaction } from '../../utils/withTransaction.js';
 import { uploadBufferToCloudinary, uploadMultipleBuffers } from '../../utils/cloudinaryUpload.js';
 
 const TRADE_PREFIX = {
@@ -384,87 +385,131 @@ export const adminCompleteAndAutoPayWorkmanship = async (req, res, next) => {
     const pinOk = await verifyStaffPin(req, res);
     if (!pinOk) return;
 
-    const ticket = await MaintenanceTicket.findById(req.params.id)
-      .populate('assignedWorker')
-      .populate('activity');
-
-    if (!ticket) return res.status(404).json({ success: false, message: 'Ticket not found.' });
-    if (ticket.status === 'COMPLETED_AND_PAID') {
-      return res.status(409).json({ success: false, message: 'Ticket already completed and settled.' });
-    }
-
-    const materialCost = Number(ticket.materialSubtotal || 0);
-    const laborGross = Number(ticket.grossWorkmanship || 0);
-    const totalBill = materialCost + laborGross;
-    const netLabor = Number(ticket.netWorkmanship || 0);
-    const platformCut = Number(ticket.platformFee || 0);
-
-    const amountToDeductNow =
-      ticket.materialFeeStatus === 'MATERIAL_FEE_PAID' ? laborGross : totalBill;
-
-    if (ticket.activity && amountToDeductNow > 0) {
-      const debited = await Activity.findOneAndUpdate(
-        { _id: ticket.activity._id, cautionFee: { $gte: amountToDeductNow } },
-        { $inc: { cautionFee: -amountToDeductNow } },
-        { new: true }
-      );
-      if (!debited) {
-        return res.status(400).json({
-          success: false,
-          message: `Insufficient tenant caution fee for this deduction (₦${amountToDeductNow.toLocaleString()}).`,
-        });
-      }
-    }
-
-    if (ticket.assignedWorker && netLabor > 0) {
-      const wallet = await getOrCreateWorkforceWallet(ticket.assignedWorker);
-      await PartnerFinanceWallet.updateOne(
-        { _id: wallet._id },
-        { $inc: { availableBalance: netLabor } }
-      );
-    }
-
-    await OutwardTransaction.create({
-      txnId: `TXN-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
-      propertyId: ticket.jobId,
-      propertyObjectId: ticket.property || null,
-      propertyName: ticket.propertyTitle,
-      description: `${ticket.issueCategory} (${ticket.jobId}) — Materials + Workmanship`,
-      deductionType: 'SINGLE_TENANT',
-      providerName: ticket.assignedWorker?.companyName || ticket.assignedWorker?.name || 'Field Specialist',
-      providerGmail: ticket.assignedWorker?.email || 'workforce@asamaria.com',
-      grossInvoice: totalBill,
-      tenantDebitedTotal: totalBill,
-      providerNetPaid: materialCost + netLabor,
-      platformFeeEarned: platformCut,
-      affectedTenants: [
+    const result = await runInTransaction(async (session) => {
+      const ticket = await MaintenanceTicket.findOneAndUpdate(
+        { _id: req.params.id, status: { $ne: 'COMPLETED_AND_PAID' } },
         {
-          userId: ticket.tenant,
-          activityId: ticket.activity?._id,
-          name: ticket.tenantName,
-          debitedAmount: totalBill,
+          $set: {
+            status: 'COMPLETED_AND_PAID',
+            completionStatus: 'COMPLETED_AND_PAID',
+            completedAt: new Date(),
+          },
         },
-      ],
-      status: 'COMPLETED',
-    });
+        { new: true, session }
+      )
+        .populate('assignedWorker')
+        .populate('activity');
 
-    ticket.status = 'COMPLETED_AND_PAID';
-    ticket.completionStatus = 'COMPLETED_AND_PAID';
-    ticket.completedAt = new Date();
-    ticket.cautionDeductedTotal = totalBill;
-    await ticket.save();
+      if (!ticket) {
+        const exists = await MaintenanceTicket.exists({ _id: req.params.id }).session(session);
+        const err = new Error(
+          exists ? 'Ticket already completed and settled.' : 'Ticket not found.'
+        );
+        err.statusCode = exists ? 409 : 404;
+        throw err;
+      }
+
+      const materialCost = Number(ticket.materialSubtotal || 0);
+      const laborGross = Number(ticket.grossWorkmanship || 0);
+      const totalBill = materialCost + laborGross;
+      const netLabor = Number(ticket.netWorkmanship || 0);
+      const platformCut = Number(ticket.platformFee || 0);
+
+      const amountToDeductNow =
+        ticket.materialFeeStatus === 'MATERIAL_FEE_PAID' ? laborGross : totalBill;
+
+      if (ticket.activity && amountToDeductNow > 0) {
+        const debited = await Activity.findOneAndUpdate(
+          { _id: ticket.activity._id, cautionFee: { $gte: amountToDeductNow } },
+          { $inc: { cautionFee: -amountToDeductNow } },
+          { new: true, session }
+        );
+        if (!debited) {
+          const err = new Error(
+            `Insufficient tenant caution fee for this deduction (₦${amountToDeductNow.toLocaleString()}).`
+          );
+          err.statusCode = 400;
+          throw err;
+        }
+      }
+
+      if (ticket.assignedWorker && netLabor > 0) {
+        let wallet = await PartnerFinanceWallet.findOne({
+          partnerId: ticket.assignedWorker._id,
+        }).session(session);
+        if (!wallet) {
+          [wallet] = await PartnerFinanceWallet.create(
+            [
+              {
+                partnerModel: 'Workforce',
+                partnerId: ticket.assignedWorker._id,
+                availableBalance: 0,
+                totalPaidOut: 0,
+                bankName: ticket.assignedWorker.bankName || 'GTBank',
+                accountNumber: ticket.assignedWorker.accountNumber || 'On File',
+                accountName: ticket.assignedWorker.accountName || ticket.assignedWorker.name,
+              },
+            ],
+            { session }
+          );
+        }
+        await PartnerFinanceWallet.updateOne(
+          { _id: wallet._id },
+          { $inc: { availableBalance: netLabor } },
+          { session }
+        );
+      }
+
+      await OutwardTransaction.create(
+        [
+          {
+            txnId: `TXN-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+            propertyId: ticket.jobId,
+            propertyObjectId: ticket.property || null,
+            propertyName: ticket.propertyTitle,
+            description: `${ticket.issueCategory} (${ticket.jobId}) — Materials + Workmanship`,
+            deductionType: 'SINGLE_TENANT',
+            providerName:
+              ticket.assignedWorker?.companyName ||
+              ticket.assignedWorker?.name ||
+              'Field Specialist',
+            providerGmail: ticket.assignedWorker?.email || 'workforce@asamaria.com',
+            grossInvoice: totalBill,
+            tenantDebitedTotal: totalBill,
+            providerNetPaid: materialCost + netLabor,
+            platformFeeEarned: platformCut,
+            affectedTenants: [
+              {
+                userId: ticket.tenant,
+                activityId: ticket.activity?._id,
+                name: ticket.tenantName,
+                debitedAmount: totalBill,
+              },
+            ],
+            status: 'COMPLETED',
+          },
+        ],
+        { session }
+      );
+
+      ticket.cautionDeductedTotal = totalBill;
+      await ticket.save({ session });
+
+      return { ticket, amountToDeductNow, netLabor };
+    });
 
     return res.status(200).json({
       success: true,
-      message: `Job marked complete. Deducted ₦${amountToDeductNow.toLocaleString()} from caution escrow and auto-credited ₦${netLabor.toLocaleString()} workmanship.`,
-      ticket,
+      message: `Job marked complete. Deducted ₦${result.amountToDeductNow.toLocaleString()} from caution escrow and auto-credited ₦${result.netLabor.toLocaleString()} workmanship.`,
+      ticket: result.ticket,
     });
   } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     next(error);
   }
-};
-
-// ============================================================================
+};// ============================================================================
 // C. FIELD SERVICE WORKER PORTAL ENDPOINTS
 // ============================================================================
 export const getWorkerPortalOverview = async (req, res, next) => {

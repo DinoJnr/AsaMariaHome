@@ -68,10 +68,11 @@ export const getWalletOverview = async (req, res) => {
 // @access  Private
 export const fundWallet = async (req, res) => {
   try {
-    if (process.env.NODE_ENV === 'production' && req.user?.role !== 'SUPER_ADMIN') {
+    const manualTopupAllowed = process.env.ALLOW_MANUAL_TOPUP === 'true';
+    if (!manualTopupAllowed && req.user?.role !== 'SUPER_ADMIN') {
       return res.status(403).json({
         success: false,
-        message: 'Direct manual wallet top-ups are disabled in production. Use a verified payment gateway.',
+        message: 'Direct manual wallet top-ups are disabled. Use a verified payment gateway.',
       });
     }
 
@@ -117,7 +118,6 @@ export const fundWallet = async (req, res) => {
     return res.status(500).json({ success: false, message: 'Failed to fund wallet.' });
   }
 };
-
 // @desc    Request a withdrawal (held until Finance marks it PAID)
 // @route   POST /wallet/withdraw
 // @access  Private
@@ -213,10 +213,19 @@ export const withdrawFunds = async (req, res) => {
 // @desc    Apply for Caution Refund
 // @route   POST /wallet/refund-request
 // @access  Private
+// @desc    Apply for Caution Refund
+// @route   POST /wallet/refund-request
+// @access  Private
 export const requestCautionRefund = async (req, res) => {
   try {
-    const { bookingId } = req.body || {};
+    const { bookingId, pin } = req.body || {};
     const userId = req.user?._id || req.user?.id;
+
+    try {
+      await verifyTransactionPin(User, userId, pin);
+    } catch (error) {
+      return pinErrorResponse(res, error);
+    }
 
     const user = await User.findById(userId);
     if (!user) {

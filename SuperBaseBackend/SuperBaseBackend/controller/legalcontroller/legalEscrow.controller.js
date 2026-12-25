@@ -4,6 +4,7 @@ import { Directive } from '../../models/legalmodel/Directive.model.js';
 import { LegalCounsel } from '../../models/auth/LegalCounsel.model.js';
 import { FinancePayoutRequest, PartnerFinanceWallet } from '../../models/finance/FinanceLedger.model.js';
 import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
+import { runInTransaction } from '../../utils/withTransaction.js';
 import { HttpError } from '../../utils/error.js';
 
 // GET /escrow/legal/payout-overview
@@ -133,69 +134,90 @@ export const requestLegalWithdrawal = async (req, res) => {
     return pinErrorResponse(res, error);
   }
 
-  const directives = await Directive.find({ counsel: counselId, status: 'COMPLETED' }).lean();
-  let totalEarned = 0;
-  directives.forEach((d) => {
-    if (d.feeOffer?.type === 'FLAT') totalEarned += Number(d.feeOffer.flatAmount || 0);
-    else if (d.feeOffer?.firmAmount) totalEarned += Number(d.feeOffer.firmAmount || 0);
-  });
-
-  const withdrawals = await LegalWithdrawal.find({ counsel: counselId }).lean();
-  let totalDeductions = 0;
-  withdrawals.forEach((w) => {
-    if (w.status === 'APPROVED_PAID' || w.status === 'AWAITING_ADMIN_APPROVAL') {
-      totalDeductions += w.amount;
-    }
-  });
-
-  const availableBalance = totalEarned - totalDeductions;
-  if (numericAmount > availableBalance) {
-    throw new HttpError(400, `Insufficient available balance (₦${availableBalance.toLocaleString('en-NG')}).`);
-  }
-
   const requestId = `REQ-LEG-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
-  const withdrawal = await LegalWithdrawal.create({
-    counsel: counselId,
-    requestId,
-    amount: numericAmount,
-    bankDetails: { bankName, accountNumber, accountName },
-    status: 'AWAITING_ADMIN_APPROVAL',
-  });
+  const withdrawal = await runInTransaction(async (session) => {
+    const directives = await Directive.find({ counsel: counselId, status: 'COMPLETED' })
+      .session(session)
+      .lean();
+    let totalEarned = 0;
+    directives.forEach((d) => {
+      if (d.feeOffer?.type === 'FLAT') totalEarned += Number(d.feeOffer.flatAmount || 0);
+      else if (d.feeOffer?.firmAmount) totalEarned += Number(d.feeOffer.firmAmount || 0);
+    });
 
-  await PartnerFinanceWallet.findOneAndUpdate(
-    { partnerId: counselId },
-    {
-      $setOnInsert: { partnerModel: 'LegalCounsel' },
-      $set: {
-        bankName,
-        accountNumber,
-        accountName,
-        availableBalance: Math.max(0, availableBalance - numericAmount),
+    const withdrawals = await LegalWithdrawal.find({ counsel: counselId })
+      .session(session)
+      .lean();
+    let totalDeductions = 0;
+    withdrawals.forEach((w) => {
+      if (w.status === 'APPROVED_PAID' || w.status === 'AWAITING_ADMIN_APPROVAL') {
+        totalDeductions += w.amount;
+      }
+    });
+
+    const availableBalance = totalEarned - totalDeductions;
+    if (numericAmount > availableBalance) {
+      throw new HttpError(
+        400,
+        `Insufficient available balance (₦${availableBalance.toLocaleString('en-NG')}).`
+      );
+    }
+
+    const [createdWithdrawal] = await LegalWithdrawal.create(
+      [
+        {
+          counsel: counselId,
+          requestId,
+          amount: numericAmount,
+          bankDetails: { bankName, accountNumber, accountName },
+          status: 'AWAITING_ADMIN_APPROVAL',
+        },
+      ],
+      { session }
+    );
+
+    await PartnerFinanceWallet.findOneAndUpdate(
+      { partnerId: counselId },
+      {
+        $setOnInsert: { partnerModel: 'LegalCounsel' },
+        $set: {
+          bankName,
+          accountNumber,
+          accountName,
+          availableBalance: Math.max(0, availableBalance - numericAmount),
+        },
       },
-    },
-    { upsert: true }
-  );
+      { upsert: true, session }
+    );
 
-  await FinancePayoutRequest.create({
-    requestId,
-    streamId: 'legal-fee',
-    streamTitle: 'Legal Fee',
-    beneficiaryModel: 'LegalCounsel',
-    beneficiaryId: counselId,
-    beneficiaryName: counselDoc.firmName || `${counselDoc.name} Chambers`,
-    beneficiaryEmail: counselDoc.email,
-    beneficiaryPhone: counselDoc.phone,
-    beneficiaryCode: counselDoc.legalRollNumber || '',
-    bankName,
-    accountNumber,
-    accountDetails: `${bankName} ••• ${accountNumber.slice(-4)} (${accountName})`,
-    feeType: 'Solicitor Retainer & Legal Fee Payout',
-    propertyRef: `Completed Briefs (${directives.length} Cases)`,
-    requestedAmount: numericAmount,
-    payableAmount: numericAmount,
-    stage: 'INITIATED',
-    notes: `Legal Partner Withdrawal (${accountName} - ${bankName} ${accountNumber})`,
+    await FinancePayoutRequest.create(
+      [
+        {
+          requestId,
+          streamId: 'legal-fee',
+          streamTitle: 'Legal Fee',
+          beneficiaryModel: 'LegalCounsel',
+          beneficiaryId: counselId,
+          beneficiaryName: counselDoc.firmName || `${counselDoc.name} Chambers`,
+          beneficiaryEmail: counselDoc.email,
+          beneficiaryPhone: counselDoc.phone,
+          beneficiaryCode: counselDoc.legalRollNumber || '',
+          bankName,
+          accountNumber,
+          accountDetails: `${bankName} ••• ${accountNumber.slice(-4)} (${accountName})`,
+          feeType: 'Solicitor Retainer & Legal Fee Payout',
+          propertyRef: `Completed Briefs (${directives.length} Cases)`,
+          requestedAmount: numericAmount,
+          payableAmount: numericAmount,
+          stage: 'INITIATED',
+          notes: `Legal Partner Withdrawal (${accountName} - ${bankName} ${accountNumber})`,
+        },
+      ],
+      { session }
+    );
+
+    return createdWithdrawal;
   });
 
   return res.status(201).json({

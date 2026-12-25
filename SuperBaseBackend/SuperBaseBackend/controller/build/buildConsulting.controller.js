@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { getPartnerBalances, syncConstructionPartnerWallet, withPartnerLock } from '../../services/constructionBalance.js';
+import { runInTransaction } from '../../utils/withTransaction.js';
 import BuildProject from '../../models/build/BuildProject.model.js';
 import { verifyTransactionPin, pinErrorResponse } from '../../utils/verifyTransactionPin.js';
 import User from '../../models/auth/User.model.js';
@@ -155,74 +156,89 @@ export const fundProjectEscrow = async (req, res) => {
 
     const txId = `TX-${Date.now().toString().slice(-6)}`;
     const receiptRef = `REC-AM-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    const activePartner = project.assignedPartner || project.quotingPartner;
 
-    const updatedUser = await User.findOneAndUpdate(
-      { _id: userId, $expr: { $gte: [{ $subtract: ['$walletBalance', { $ifNull: ['$pendingWithdrawal', 0] }] }, amount] } },
-      {
-        $inc: { walletBalance: -amount },
+    const { updatedUser, updatedProject } = await runInTransaction(async (session) => {
+      const user = await User.findOneAndUpdate(
+        {
+          _id: userId,
+          $expr: {
+            $gte: [
+              { $subtract: ['$walletBalance', { $ifNull: ['$pendingWithdrawal', 0] }] },
+              amount,
+            ],
+          },
+        },
+        {
+          $inc: { walletBalance: -amount },
+          $push: {
+            transactions: {
+              $each: [
+                {
+                  txRef: receiptRef,
+                  title: `BuildHome Escrow Deposit (${project.ticketId})`,
+                  category: 'Construction Escrow',
+                  amount,
+                  type: 'debit',
+                  status: 'Completed',
+                },
+              ],
+              $position: 0,
+            },
+          },
+        },
+        { new: true, session }
+      );
+
+      if (!user) {
+        const err = new Error(
+          'Insufficient wallet balance. Please top up your AsaMaria wallet first.'
+        );
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const updateOps = {
+        $inc: { fundedAmount: amount },
         $push: {
           transactions: {
             $each: [
               {
-                txRef: receiptRef,
-                title: `BuildHome Escrow Deposit (${project.ticketId})`,
-                category: 'Construction Escrow',
+                txId,
+                receiptRef,
                 amount,
-                type: 'debit',
-                status: 'Completed',
+                status: 'Verified Wallet Escrow',
+                paidAt: new Date(),
               },
             ],
             $position: 0,
           },
         },
-      },
-      { new: true }
-    );
-
-    if (!updatedUser) {
-      return res.status(400).json({
-        success: false,
-        message: 'Insufficient wallet balance. Please top up your AsaMaria wallet first.',
-      });
-    }
-
-    const activePartner = project.assignedPartner || project.quotingPartner;
-
-    const updateOps = {
-      $inc: { fundedAmount: amount },
-      $push: {
-        transactions: {
-          $each: [
-            {
-              txId,
-              receiptRef,
-              amount,
-              status: 'Verified Wallet Escrow',
-              paidAt: new Date(),
-            },
-          ],
-          $position: 0,
-        },
-      },
-    };
-
-    if (!project.assignedPartner && project.quotingPartner) {
-      updateOps.$set = {
-        assignedPartner: project.quotingPartner._id || project.quotingPartner,
       };
-    }
 
-    if (project.status === 'Accepted') {
-      updateOps.$set = {
-        ...(updateOps.$set || {}),
-        status: 'Under Construction',
-        currentPhase: 'Phase 1: Foundation & Substructure',
-      };
-    }
+      if (!project.assignedPartner && project.quotingPartner) {
+        updateOps.$set = {
+          assignedPartner: project.quotingPartner._id || project.quotingPartner,
+        };
+      }
 
-    const updatedProject = await BuildProject.findByIdAndUpdate(project._id, updateOps, { new: true })
-      .populate('assignedPartner', PARTNER_SELECT)
-      .populate('quotingPartner', PARTNER_SELECT);
+      if (project.status === 'Accepted') {
+        updateOps.$set = {
+          ...(updateOps.$set || {}),
+          status: 'Under Construction',
+          currentPhase: 'Phase 1: Foundation & Substructure',
+        };
+      }
+
+      const proj = await BuildProject.findByIdAndUpdate(project._id, updateOps, {
+        new: true,
+        session,
+      })
+        .populate('assignedPartner', PARTNER_SELECT)
+        .populate('quotingPartner', PARTNER_SELECT);
+
+      return { updatedUser: user, updatedProject: proj };
+    });
 
     if (activePartner?._id) {
       await syncConstructionPartnerWallet(activePartner._id);
@@ -234,6 +250,9 @@ export const fundProjectEscrow = async (req, res) => {
       walletBalance: updatedUser.walletBalance,
     });
   } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 };

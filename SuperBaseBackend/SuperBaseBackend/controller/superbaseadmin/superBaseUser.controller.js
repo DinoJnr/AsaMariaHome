@@ -22,14 +22,18 @@ export const getAllUsers = async (req, res) => {
 export const adminUpdateUser = async (req, res) => {
   try {
     const { userId } = req.params;
-    const { name, email, phone, address, bio, accountStatus } = req.body;
+    const { name, email, phone, address, bio, accountStatus, status } = req.body || {};
     const updates = {};
     if (name !== undefined) updates.name = name;
     if (email !== undefined) updates.email = email;
     if (phone !== undefined) updates.phone = phone;
     if (address !== undefined) updates.address = address;
     if (bio !== undefined) updates.bio = bio;
-    if (accountStatus !== undefined) updates.accountStatus = accountStatus;
+
+    const nextStatus = status ?? accountStatus;
+    if (nextStatus !== undefined) {
+      updates.status = String(nextStatus).toUpperCase();
+    }
 
     const updated = await User.findByIdAndUpdate(
       userId,
@@ -43,7 +47,8 @@ export const adminUpdateUser = async (req, res) => {
 
     return res.status(200).json({ success: true, data: updated });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    console.error('adminUpdateUser error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to update user.' });
   }
 };
 
